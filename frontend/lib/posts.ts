@@ -53,6 +53,6 @@ export async function getPublishedPost(slug: string): Promise<LoadResult<Publish
 export function formatPublishedDate(value: string): string {
   return new Intl.DateTimeFormat("en", {
     dateStyle: "long",
-    timeZone: "UTC",
+    timeZone: "America/New_York",
   }).format(new Date(value));
 }
