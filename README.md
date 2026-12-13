@@ -1,155 +1,54 @@
-# Personal Landing Page
+# Personal Site and Blog
 
-This repository contains a full‑stack personal landing page consisting of a modern React‑based frontend and a lightweight Python API backend. The primary goal of the project is to demonstrate sound architectural judgment, clean system boundaries, and familiarity with contemporary web deployment patterns—without unnecessary complexity.
+A personal landing page and blog designed to make writing and publishing posts a useful journaling practice.
 
----
+The project is under development. The frontend now has a personal landing page, public blog pages, and a Markdown author editor with a local-only mock sign-in. The backend has public published-post routes, Cognito-protected post management, and image upload tickets backed by DynamoDB and S3. Production Cognito sign-in and image insertion in the editor remain to be implemented.
 
-## High‑Level Architecture
+## Direction
 
-```
-Browser
-  └─ Next.js Frontend (Vercel)
-        └─ HTTPS requests
-              └─ API Gateway (HTTP API)
-                    └─ AWS Lambda (Container Image)
-                          └─ FastAPI application
-```
+- Next.js frontend for the public site and private authoring area.
+- FastAPI backend for application behavior and the content API.
+- DynamoDB on-demand for posts and metadata; S3 for images.
+- API Gateway + Lambda for the FastAPI API, with Cognito for private author sign-in.
+- AWS for hosting and managed infrastructure, provisioned with CloudFormation.
+- Markdown as the initial post format; image upload is part of the MVP.
+- Drafts stay private. Posts become public only when explicitly published.
 
-The system is intentionally split into two independently deployable components:
+The rendering/hosting approach is still open. The current recommendation is a hybrid Next.js site that renders public post pages with their content and metadata while keeping authoring interactions client-side. S3 + CloudFront is viable for a static SPA if client-fetched post content and its SEO/link-preview tradeoffs are acceptable. See [the project plan](docs/project-plan.md).
 
-- **Frontend:** A statically optimized Next.js application responsible solely for presentation.
-- **Backend:** A stateless FastAPI service deployed to AWS Lambda using a container image, responsible for serving structured content.
+The backend CloudFormation templates and initial deployment steps are in [infra/README.md](infra/README.md). The AWS stacks have not been deployed.
 
-This separation mirrors real‑world production systems while remaining appropriate in scope for a personal project.
+## Run locally
 
----
+Start DynamoDB Local and the backend from `backend/`:
 
-## Frontend
-
-### Technology
-
-- **Next.js (App Router)**
-- **TypeScript**
-- **Tailwind CSS**
-- **shadcn/ui (select components only)**
-
-### Responsibilities
-
-- Render the landing page UI
-- Fetch data from the backend API
-- Provide SEO‑friendly, fast initial page loads
-
-The frontend is deployed on **Vercel**, which provides:
-
-- GitHub‑based CI/CD
-- Automatic static optimization
-- Edge‑optimized global delivery
-
-All backend communication is performed via HTTPS using an environment‑configured API base URL.
-
-### UI Component Strategy (shadcn/ui)
-
-The frontend uses **shadcn/ui** selectively as a source of composable, accessible UI primitives rather than as a full design system.
-
-Key principles guiding its use:
-
-- **Ownership over abstraction:** Components are copied into the codebase and fully owned, avoiding dependency lock‑in
-- **Minimal surface area:** Only layout‑level components (e.g., cards, separators, buttons) are used
-- **Content‑first design:** Visual structure supports content clarity rather than visual novelty
-
-This approach provides strong defaults and accessibility guarantees while keeping the UI intentionally simple and easy to reason about.
-
----
-
-## Backend
-
-### Technology
-
-- **Python 3.11**
-- **FastAPI**
-- **Mangum (ASGI → AWS Lambda adapter)**
-- **Docker container image**
-
-### Responsibilities
-
-- Expose read‑only API endpoints (e.g., profile, projects, links)
-- Validate and serialize responses using explicit schemas
-- Remain stateless and side‑effect free
-
-The backend is deployed as a **container image to AWS Lambda**, fronted by **API Gateway (HTTP API)**.
-
-### Why FastAPI
-
-FastAPI was chosen over more minimal frameworks (e.g., Flask) because it:
-
-- Enforces explicit request/response schemas
-- Integrates naturally with Python type hints
-- Generates OpenAPI documentation automatically
-- Is well‑suited to API‑only services
-
-### Why Lambda with Containers
-
-AWS Lambda container images provide:
-
-- No server management
-- Pay‑per‑request cost model
-- Automatic scaling to zero
-- A consistent, Docker‑based build process
-
-The application does **not** run a long‑lived web server (e.g., `uvicorn`). Instead, API Gateway invokes the Lambda handler, which routes requests through FastAPI using Mangum.
-
----
-
-## Repository Structure
-
-```
-/
-├─ frontend/        # Next.js application
-├─ backend/         # FastAPI application
-│   ├─ app/
-│   ├─ Dockerfile   # Lambda‑compatible container image
-│   └─ requirements.txt
-└─ README.md
+```bash
+cd backend
+docker compose up -d dynamodb-local
+python -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+export AWS_ACCESS_KEY_ID="local"
+export AWS_SECRET_ACCESS_KEY="local"
+export AWS_DEFAULT_REGION="us-east-1"
+export POSTS_TABLE_NAME="blog-posts-local"
+export DYNAMODB_ENDPOINT_URL="http://localhost:8001"
+export LOCAL_AUTHOR_MODE="true"
+export CORS_ALLOWED_ORIGINS="http://localhost:3000"
+python scripts/create_local_table.py
+uvicorn app.main:app --reload --port 8000
 ```
 
-This monorepo structure simplifies coordination between frontend and backend while keeping clear boundaries between concerns.
+In another terminal, start the frontend from `frontend/`:
 
----
+```bash
+npm install
+cp .env.example .env.local
+npm run dev
+```
 
-## Design Principles
+Open <http://localhost:3000> for the landing page, <http://localhost:3000/blog> for the blog, or <http://localhost:3000/author/sign-in> to write locally. The author page supports Markdown drafts, preview, publish, and unpublish. See [backend setup notes](backend/README.md) for local author mode details; it is guarded by the local DynamoDB endpoint and is not used in AWS.
 
-Several deliberate constraints guide this project:
+## Project state
 
-- **Stateless backend:** No database or persistence layer
-- **Read‑only API:** No authentication or mutations (for now)
-- **Clarity over cleverness:** Every component should be easy to explain
-
-These decisions keep the project focused and extensible without overengineering.
-
----
-
-## Future Extensions (Out of Scope for Initial Version)
-
-Possible follow‑ups include:
-
-- Contact form with email delivery
-- CMS‑backed or file‑based blog content
-- Authentication and protected endpoints
-- Infrastructure as Code (e.g., Terraform)
-- Observability (logging, tracing)
-
-These are intentionally deferred to preserve scope discipline.
-
----
-
-## Summary
-
-This project is designed to demonstrate:
-
-- Clean frontend/backend separation
-- Practical use of AWS serverless infrastructure
-- Modern React and Python tooling
-- Thoughtful tradeoff analysis
-
-It favors explicitness, maintainability, and real‑world patterns over novelty or unnecessary complexity.
-
+Use [docs/project-plan.md](docs/project-plan.md) for settled decisions, open questions, scope, and the execution checklist. Keep `AGENTS.md` focused on instructions for coding agents.

@@ -1,21 +1,49 @@
 # Landing Page API (Backend)
 
-FastAPI application served by Mangum for AWS Lambda. Read-only, stateless API.
+FastAPI application served by Mangum for AWS Lambda. Public routes read published Markdown posts from DynamoDB. Author routes validate Cognito access tokens and allow the `Authors` group to manage posts.
 
 ## Run locally (recommended for development)
 
-Use this when developing or when the frontend needs to talk to the API (e.g. `NEXT_PUBLIC_API_URL=http://localhost:8000`). You get a normal HTTP server.
+Use this when developing or when the frontend needs to talk to the API (e.g. `NEXT_PUBLIC_API_URL=http://localhost:8000`). You get a normal HTTP server and a local DynamoDB instance.
 
-From the `backend/` directory:
+From the `backend/` directory, start DynamoDB Local:
+
+```bash
+docker compose up -d dynamodb-local
+```
+
+Create the local table, then start the API:
 
 ```bash
 pip install -r requirements.txt
-uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
+export AWS_ACCESS_KEY_ID="local"
+export AWS_SECRET_ACCESS_KEY="local"
+export AWS_DEFAULT_REGION="us-east-1"
+export POSTS_TABLE_NAME="blog-posts-local"
+export DYNAMODB_ENDPOINT_URL="http://localhost:8001"
+export LOCAL_AUTHOR_MODE="true"
+export CORS_ALLOWED_ORIGINS="http://localhost:3000"
+python scripts/create_local_table.py
+uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 ```
 
 - API: <http://localhost:8000>
 - OpenAPI docs: <http://localhost:8000/docs>
 - Example: `curl http://localhost:8000/health`
+- Published posts: <http://localhost:8000/api/posts>
+
+Local AWS credentials and the local endpoint are for development only. Never use them in AWS or commit real secrets. The local DynamoDB table is disposable; CloudFormation will define the deployed table and its indexes.
+
+`LOCAL_AUTHOR_MODE=true` enables a mock author sign-in only when `DYNAMODB_ENDPOINT_URL` points to `localhost`, `127.0.0.1`, or `::1`, and sign-in requests come from a loopback client. Run the API bound to `127.0.0.1` as shown above. The API issues a random in-memory token for local author actions; restarting the API signs the local session out. Deployed environments must omit this setting and use Cognito.
+
+## Run backend tests
+
+The focused privacy, local-auth, and content-validation tests do not require AWS or Docker:
+
+```bash
+pip install -r requirements-dev.txt
+pytest
+```
 
 ## Docker (Lambda-compatible image)
 
