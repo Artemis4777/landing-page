@@ -1,6 +1,6 @@
 # Personal Site and Blog — Project Plan
 
-**Status:** DynamoDB public reads and Cognito-protected author API implemented; UI and AWS deployment remain
+**Status:** Public pages and local mock author drafting/publishing are implemented; Cognito sign-in, image insertion, and AWS deployment remain
 **Updated:** December 12, 2026
 
 ## Purpose
@@ -9,10 +9,10 @@ Build a personal landing page and blog that makes writing and publishing posts a
 
 ## Current repository state
 
-- The frontend is a Next.js App Router starter. The home page currently displays the status of a FastAPI health endpoint.
+- The frontend has a personal landing page, public blog listing, individual post pages, safe Markdown rendering, a local mock sign-in page, and a Markdown author editor with preview and publish controls. Production Cognito sign-in remains.
 - The backend is a FastAPI application with public published-post reads, Cognito-protected author post routes, Pydantic response schemas, and a Mangum Lambda handler.
-- The API is wired for DynamoDB, and a local DynamoDB service/table initializer is included. AWS resources, a Cognito user pool, the sign-in UI, image uploads, and blog screens are not implemented yet.
-- The starter frontend uses Next.js 16.1.6. We can upgrade it to a version that fits the selected hosting approach.
+- The API is wired for DynamoDB, and a local DynamoDB service/table initializer is included. Local mock author sign-in is enabled only when explicitly configured with a loopback DynamoDB endpoint. Backend CloudFormation templates include private S3 image storage and CloudFront delivery; the stacks have not been deployed. Image insertion remains.
+- The frontend uses Next.js 16.5.1. The hosting choice remains open, so the frontend can be adjusted if needed.
 
 ## Settled decisions
 
@@ -33,7 +33,7 @@ Build a personal landing page and blog that makes writing and publishing posts a
 - **API:** FastAPI is the application boundary for reading published content and managing author content.
 - **Database:** Amazon DynamoDB on-demand.
 - **Authentication:** Amazon Cognito, configured for a private author account rather than public registration.
-- **Images:** Amazon S3. The API will authorize uploads with time-limited upload URLs.
+- **Images:** Private Amazon S3 bucket with short-lived upload forms and CloudFront delivery.
 - **Compute/API:** API Gateway + AWS Lambda, running the FastAPI application through Mangum.
 
 ### DynamoDB access patterns
@@ -65,6 +65,10 @@ The user has not committed to a rendering or frontend hosting choice. Keep appli
 
 ## Execution checklist
 
+### First pull request checkpoint
+
+Open the first implementation PR once a clean local setup supports the core writing loop: sign in as the author, create and edit a draft, preview Markdown, publish and unpublish, and confirm that public pages show only published posts. Keep AWS deployment, custom domain, DNS, and image insertion secondary to this locally reviewable milestone.
+
 ### 1. Finish the product and hosting decisions
 
 - [ ] Choose the frontend rendering/hosting model: hybrid Next.js on Amplify, static SPA on S3 + CloudFront, or static generation with automated rebuild.
@@ -75,7 +79,8 @@ The user has not committed to a rendering or frontend hosting choice. Keep appli
 ### 2. Define the content contract and local workflow
 
 - [x] Define a post record with stable ID, title, unique slug, Markdown body, status, and created/updated/published timestamps.
-- [ ] Define image references, alt text, optional captions, file-size/type limits, and deletion behavior.
+- [x] Set initial image MIME-type and upload-size limits; drafts can reference uploaded image URLs in Markdown.
+- [ ] Decide alt text/caption editing and image cleanup behavior.
 - [x] Choose DynamoDB on-demand and S3 for application data and images.
 - [x] Define DynamoDB public read access patterns and local development workflow.
 - [ ] Keep the post API contract independent from the Next.js rendering choice.
@@ -83,39 +88,42 @@ The user has not committed to a rendering or frontend hosting choice. Keep appli
 ### 3. Build backend persistence and privacy rules
 
 - [x] Add DynamoDB persistence for public post reads; draft items are excluded from the public listing index.
-- [ ] Verify draft isolation and published-post reads during implementation review.
+- [x] Verify draft isolation and published-post reads with focused backend tests.
 - [x] Add authenticated author routes for draft creation/editing, publishing, unpublishing, and deletion.
 - [x] Verify Cognito access tokens and require membership in the private `Authors` group.
-- [ ] Add safe image upload authorization and persist image references.
+- [x] Add Cognito-protected S3 upload tickets for supported image types with a 10 MB limit.
+- [ ] Verify upload and public image delivery in a deployed environment.
+- [ ] Add image insertion and reference persistence through the authoring interface.
 
 ### 4. Build the frontend
 
-- [ ] Replace the health-check demo with the personal landing page.
-- [ ] Build the blog index and individual post pages.
-- [ ] Add the private author sign-in and post list.
-- [ ] Add a Markdown editor with preview, image insertion, save-draft, publish, and unpublish actions.
+- [x] Replace the health-check demo with the personal landing page.
+- [x] Build the blog index and individual post pages with safely rendered Markdown.
+- [x] Add local-only mock author sign-in and private post list/editor.
+- [ ] Connect the production author sign-in UI to Cognito.
+- [ ] Add image insertion to the Markdown editor.
+- [x] Add Markdown preview, save-draft, publish, and unpublish actions.
 - [ ] Ensure published content is visible with the selected hosting/revalidation strategy.
 
 ### 5. Provision and deploy AWS resources
 
-- [ ] Add CloudFormation for DynamoDB, API Gateway/Lambda, Cognito, S3, logs, backups, and the selected frontend host.
+- [x] Draft CloudFormation for ECR, DynamoDB, API Gateway/Lambda, Cognito, private S3, image CloudFront, logs, and backups.
+- [ ] Add CloudFormation for the selected frontend host, custom domain, and DNS.
 - [ ] Set up separate development and production configuration without committing secrets.
 - [ ] Deploy and verify public/private access rules.
 - [ ] Document independent recovery for database data and S3 images.
 
 ### 6. Make the project maintainable
 
-- [ ] Update README with local setup and the real publishing workflow.
+- [x] Document local frontend/backend setup; update with the real publishing workflow after the author UI is complete.
 - [ ] Keep `AGENTS.md` focused on coding-agent guidance.
 - [ ] Add a writing guide or repo skill only if repeated LLM drafting workflows would benefit from one.
 - [ ] Consider an MCP adapter over the FastAPI API only if direct LLM drafting/publishing becomes a recurring need. Keep draft-save and publish separate; require explicit author control for publication.
 
 ## Open decisions
 
-1. Frontend rendering/hosting model.
-2. DynamoDB access patterns, AWS region, and corresponding cost/recovery plan.
-3. Cognito sign-in flow.
-4. Markdown editor interaction details.
+1. Frontend rendering/hosting model and AWS region/cost/recovery plan.
+2. Markdown editor interaction details.
 
 ## Deferred
 
@@ -129,4 +137,4 @@ The user has not committed to a rendering or frontend hosting choice. Keep appli
 - **2026-12-12:** MCP is deferred. Start with LLM-authored Markdown saved through the normal private editor; preserve a clean API boundary so an MCP adapter can be added later.
 - **2026-12-12:** Next.js version is flexible and may be upgraded for the chosen hosting approach.
 - **2026-12-12:** Use DynamoDB on-demand for post data, S3 for images, API Gateway + Lambda for the FastAPI API, and Cognito for private author sign-in. This replaces the earlier PostgreSQL/RDS choice.
-- **2026-12-12:** Implemented public published-post reads, Cognito-protected author post routes, a local DynamoDB service, and a local table initializer. Image upload and frontend authoring remain outstanding.
+- **2026-12-12:** Implemented public published-post reads, Cognito-protected author post routes, S3 upload tickets, a local DynamoDB service, and a local table initializer. Added a local-only mock author session, Markdown editor, and public landing/blog pages. Drafted ECR and backend CloudFormation stacks, including private S3 and CloudFront image delivery. Local image insertion and AWS deployment remain outstanding.

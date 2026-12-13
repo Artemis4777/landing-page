@@ -21,9 +21,10 @@ export AWS_SECRET_ACCESS_KEY="local"
 export AWS_DEFAULT_REGION="us-east-1"
 export POSTS_TABLE_NAME="blog-posts-local"
 export DYNAMODB_ENDPOINT_URL="http://localhost:8001"
+export LOCAL_AUTHOR_MODE="true"
 export CORS_ALLOWED_ORIGINS="http://localhost:3000"
 python scripts/create_local_table.py
-uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
+uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 ```
 
 - API: <http://localhost:8000>
@@ -32,6 +33,17 @@ uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 - Published posts: <http://localhost:8000/api/posts>
 
 Local AWS credentials and the local endpoint are for development only. Never use them in AWS or commit real secrets. The local DynamoDB table is disposable; CloudFormation will define the deployed table and its indexes.
+
+`LOCAL_AUTHOR_MODE=true` enables a mock author sign-in only when `DYNAMODB_ENDPOINT_URL` points to `localhost`, `127.0.0.1`, or `::1`, and sign-in requests come from a loopback client. Run the API bound to `127.0.0.1` as shown above. The API issues a random in-memory token for local author actions; restarting the API signs the local session out. Deployed environments must omit this setting and use Cognito.
+
+## Run backend tests
+
+The focused privacy, local-auth, and content-validation tests do not require AWS or Docker:
+
+```bash
+pip install -r requirements-dev.txt
+pytest
+```
 
 ## Docker (Lambda-compatible image)
 

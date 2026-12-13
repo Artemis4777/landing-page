@@ -48,7 +48,11 @@ def list_published_posts(
         )
     except ClientError as exc:
         raise HTTPException(status_code=503, detail="Post service is unavailable.") from exc
-    return [_summary(item) for item in response.get("Items", [])]
+    return [
+        _summary(item)
+        for item in response.get("Items", [])
+        if item.get("status") == "published"
+    ]
 
 
 @router.get("/{slug}", response_model=PublishedPost)

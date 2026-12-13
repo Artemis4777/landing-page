@@ -72,7 +72,7 @@ def create_draft(data: PostDraftInput, table: PostsTable, _author: AuthorIdentit
 
 
 @router.put("/{post_id}", response_model=AuthorPost)
-def update_draft(
+def update_post(
     post_id: str,
     data: PostDraftInput,
     table: PostsTable,

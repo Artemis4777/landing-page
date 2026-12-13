@@ -1,6 +1,8 @@
 import os
+import secrets
 from functools import lru_cache
 from typing import Annotated, Any
+from urllib.parse import urlparse
 
 import jwt
 from fastapi import Depends, HTTPException, status
@@ -8,6 +10,20 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jwt import PyJWKClient
 
 bearer_scheme = HTTPBearer(auto_error=False)
+
+
+def local_author_mode_enabled() -> bool:
+    if os.getenv("LOCAL_AUTHOR_MODE", "").lower() != "true":
+        return False
+    endpoint = urlparse(os.getenv("DYNAMODB_ENDPOINT_URL", ""))
+    return endpoint.scheme in {"http", "https"} and endpoint.hostname in {
+        "localhost",
+        "127.0.0.1",
+        "::1",
+    }
+
+
+LOCAL_AUTHOR_TOKEN = secrets.token_urlsafe(32)
 
 
 @lru_cache(maxsize=1)
@@ -29,6 +45,15 @@ def require_author(
             detail="Sign-in is required.",
             headers={"WWW-Authenticate": "Bearer"},
         )
+
+    if local_author_mode_enabled():
+        if not secrets.compare_digest(credentials.credentials, LOCAL_AUTHOR_TOKEN):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid local author session.",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        return {"sub": "local-author", "cognito:groups": ["Authors"], "token_use": "access"}
 
     region = os.getenv("COGNITO_REGION", "")
     user_pool_id = os.getenv("COGNITO_USER_POOL_ID", "")

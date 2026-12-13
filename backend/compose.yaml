@@ -1,11 +1,22 @@
 services:
+  dynamodb-data-init:
+    image: amazon/dynamodb-local:latest
+    user: "0:0"
+    entrypoint: ["sh", "-c"]
+    command: ["mkdir -p /home/dynamodblocal/data && chown -R 1000:1000 /home/dynamodblocal/data"]
+    volumes:
+      - dynamodb_data:/home/dynamodblocal/data
+
   dynamodb-local:
     image: amazon/dynamodb-local:latest
     command: -jar DynamoDBLocal.jar -sharedDb -dbPath ./data
     ports:
-      - "8001:8000"
+      - "127.0.0.1:8001:8000"
     volumes:
       - dynamodb_data:/home/dynamodblocal/data
+    depends_on:
+      dynamodb-data-init:
+        condition: service_completed_successfully
 
 volumes:
   dynamodb_data:

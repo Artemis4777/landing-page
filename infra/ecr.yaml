@@ -1,0 +1,35 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Container repository for the personal blog API Lambda function.
+
+Resources:
+  ApiImageRepository:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: personal-blog-api
+      ImageScanningConfiguration:
+        ScanOnPush: true
+      ImageTagMutability: IMMUTABLE
+      EncryptionConfiguration:
+        EncryptionType: AES256
+      LifecyclePolicy:
+        LifecyclePolicyText: |
+          {
+            "rules": [
+              {
+                "rulePriority": 1,
+                "description": "Keep the most recent ten images",
+                "selection": {
+                  "tagStatus": "tagged",
+                  "tagPrefixList": ["release-"],
+                  "countType": "imageCountMoreThan",
+                  "countNumber": 10
+                },
+                "action": {"type": "expire"}
+              }
+            ]
+          }
+
+Outputs:
+  ApiImageRepositoryUri:
+    Description: URI to tag and push the API container image.
+    Value: !GetAtt ApiImageRepository.RepositoryUri
