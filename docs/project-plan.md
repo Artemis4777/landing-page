@@ -128,6 +128,7 @@ Open the first implementation PR once a clean local setup supports the core writ
 ## Deferred
 
 - MCP tools for content drafting or publishing.
+- Add a single Playwright browser test for the author draft/publish flow after production sign-in or image insertion is implemented. Skip a full cross-browser or visual-regression suite for the MVP.
 - Interactive demo blocks, arbitrary embedded code, comments, tags, scheduled publishing, and RSS.
 - Multiple authors, public registration, and complex editorial workflows.
 
