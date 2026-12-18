@@ -93,3 +93,13 @@ The response body will contain the Lambda result (including status code and body
 ## Lambda handler
 
 For AWS Lambda, set the handler to **`app.handler.handler`**. The Mangum adapter in `app/handler.py` wraps the FastAPI app and handles API Gateway HTTP API events.
+
+## Editing a published post
+
+The author reads the latest working text. A published post with `has_private_changes` still serves its last published text publicly. The slug locks at first publication and stays locked after withdrawal. There is one working copy and no revision history.
+
+Send the returned opaque `version` as the query parameter on PUT, DELETE, publish and unpublish. A stale version returns 409. Keep local edits and reload to reconcile before retrying. Publish and unpublish accept the current form as one request, or use the last saved copy when the body is omitted. Unpublish removes public content and records the working copy atomically.
+
+The existing table holds an indexed POST row and an optional DRAFT row under the same partition key. Only the POST row has index keys. Private title, excerpt and body live on DRAFT. Public reads use index IDs and recheck the current POST row with consistent reads. This adds reads per result. Index propagation can delay discovery of a new post. The existing slug availability query does not serialize simultaneous creates.
+
+Legacy inline rows load without a migration and convert on write. A previously withdrawn legacy draft has no publication history to infer a slug lock from. Upgrade the API and editor together, retiring old writers before editing. Old clients lack the version parameter and old servers cannot read the separate working copy. This change cannot retract text already served or cached before the fix.

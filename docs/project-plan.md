@@ -89,6 +89,7 @@ Open the first implementation PR once a clean local setup supports the core writ
 
 - [x] Add DynamoDB persistence for public post reads; draft items are excluded from the public listing index.
 - [x] Verify draft isolation and published-post reads with focused backend tests.
+- [x] Keep one private edit per published post. Preserve the public URL and last published text until explicit promotion. Unpublish and save the current edit in one transaction.
 - [x] Add authenticated author routes for draft creation/editing, publishing, unpublishing, and deletion.
 - [x] Verify Cognito access tokens and require membership in the private `Authors` group.
 - [x] Add Cognito-protected S3 upload tickets for supported image types with a 10 MB limit.
