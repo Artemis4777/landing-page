@@ -2,7 +2,7 @@
 
 A personal landing page and blog designed to make writing and publishing posts a useful journaling practice.
 
-The project is under development. The frontend now has a personal landing page, public blog pages, and a Markdown author editor with a local-only mock sign-in. The backend has public published-post routes, Cognito-protected post management, and image upload tickets backed by DynamoDB and S3. Production Cognito sign-in and image insertion in the editor remain to be implemented.
+The project is under development. The frontend now has a personal landing page, public blog pages, and a Markdown author editor with Cognito sign-in and a local-only mock sign-in. The backend has public published-post routes, Cognito-protected post management, and image upload tickets backed by DynamoDB and S3. Live Cognito verification, deployment, and image insertion in the editor remain outstanding.
 
 ## Direction
 

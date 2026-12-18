@@ -1,3 +1,5 @@
+import { AUTHOR_API_URL } from "./author-auth";
+
 export type AuthorPost = {
   id: string;
   title: string;
@@ -12,11 +14,16 @@ export type AuthorPost = {
 
 export type PostInput = Pick<AuthorPost, "title" | "slug" | "excerpt" | "body_markdown">;
 
-const API_URL = (process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000").replace(/\/$/, "");
+export class AuthorRequestError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+  }
+}
 
 async function authorRequest<T>(path: string, token: string, init: RequestInit = {}): Promise<T> {
-  const response = await fetch(`${API_URL}${path}`, {
+  const response = await fetch(`${AUTHOR_API_URL}${path}`, {
     ...init,
+    cache: "no-store",
     headers: {
       Authorization: `Bearer ${token}`,
       ...(init.body ? { "Content-Type": "application/json" } : {}),
@@ -27,7 +34,7 @@ async function authorRequest<T>(path: string, token: string, init: RequestInit =
   if (!response.ok) {
     const body = await response.json().catch(() => null);
     const message = typeof body?.detail === "string" ? body.detail : "The request could not be completed.";
-    throw new Error(message);
+    throw new AuthorRequestError(message, response.status);
   }
 
   if (response.status === 204) return undefined as T;

@@ -6,6 +6,7 @@ import { useCallback, useEffect, useState } from "react";
 
 import { MarkdownContent } from "@/components/markdown-content";
 import {
+  AuthorRequestError,
   deleteAuthorPost,
   listAuthorPosts,
   publishAuthorPost,
@@ -14,6 +15,8 @@ import {
   type AuthorPost,
   type PostInput,
 } from "@/lib/author-api";
+
+import { endAuthorSession, getAuthorToken } from "@/lib/author-auth";
 
 const EMPTY_POST: PostInput = { title: "", slug: "", excerpt: "", body_markdown: "" };
 
@@ -28,8 +31,10 @@ function makeSlug(value: string) {
     .replace(/-$/, "");
 }
 
-function getSessionToken() {
-  return typeof window === "undefined" ? null : window.sessionStorage.getItem("author-token");
+async function requireAuthorToken() {
+  const token = await getAuthorToken();
+  if (!token) throw new Error("Your session ended. Copy any unsaved changes before signing in again.");
+  return token;
 }
 
 export default function AuthorPage() {
@@ -42,6 +47,7 @@ export default function AuthorPage() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [ready, setReady] = useState(false);
 
   const refresh = useCallback(async (sessionToken: string) => {
     const result = await listAuthorPosts(sessionToken);
@@ -50,22 +56,29 @@ export default function AuthorPage() {
 
   useEffect(() => {
     let active = true;
-    const sessionToken = getSessionToken();
-    if (!sessionToken) {
-      router.replace("/author/sign-in");
-      return () => {
-        active = false;
-      };
+    async function load() {
+      try {
+        const token = await getAuthorToken();
+        if (!active) return;
+        if (!token) {
+          router.replace("/author/sign-in");
+          return;
+        }
+        const result = await listAuthorPosts(token);
+        if (active) {
+          setPosts(result);
+          setReady(true);
+        }
+      } catch (cause) {
+        if (!active) return;
+        if (cause instanceof AuthorRequestError && [401, 403].includes(cause.status)) {
+          setError("This session no longer has access. Sign in again.");
+        } else {
+          setError("Could not load the private editor. Reload the page to retry.");
+        }
+      }
     }
-    listAuthorPosts(sessionToken)
-      .then((result) => {
-        if (active) setPosts(result);
-      })
-      .catch((cause: unknown) => {
-        window.sessionStorage.removeItem("author-token");
-        router.replace("/author/sign-in");
-        if (active) setError(cause instanceof Error ? cause.message : "Your session has expired.");
-      });
+    void load();
     return () => {
       active = false;
     };
@@ -90,12 +103,11 @@ export default function AuthorPage() {
   }
 
   async function save() {
-    const token = getSessionToken();
-    if (!token) return;
     setBusy(true);
     setError(null);
     setNotice(null);
     try {
+      const token = await requireAuthorToken();
       const saved = await saveAuthorPost(token, form, selectedId);
       setSelectedId(saved.id);
       setForm({ title: saved.title, slug: saved.slug, excerpt: saved.excerpt ?? "", body_markdown: saved.body_markdown });
@@ -109,12 +121,12 @@ export default function AuthorPage() {
   }
 
   async function changePublication(publish: boolean) {
-    const token = getSessionToken();
-    if (!token || !selectedId) return;
+    if (!selectedId) return;
     setBusy(true);
     setError(null);
     setNotice(null);
     try {
+      const token = await requireAuthorToken();
       const saved = await saveAuthorPost(token, form, selectedId);
       const updated = publish
         ? await publishAuthorPost(token, saved.id)
@@ -131,11 +143,11 @@ export default function AuthorPage() {
   }
 
   async function removePost() {
-    const token = getSessionToken();
-    if (!token || !selectedId || !window.confirm("Delete this post permanently?")) return;
+    if (!selectedId || !window.confirm("Delete this post permanently?")) return;
     setBusy(true);
     setError(null);
     try {
+      const token = await requireAuthorToken();
       await deleteAuthorPost(token, selectedId);
       await refresh(token);
       startNewPost();
@@ -147,16 +159,35 @@ export default function AuthorPage() {
     }
   }
 
-  function signOut() {
-    window.sessionStorage.removeItem("author-token");
-    router.replace("/author/sign-in");
+  async function signOut() {
+    setBusy(true);
+    try {
+      await endAuthorSession();
+      router.replace("/author/sign-in");
+    } catch {
+      setError("Could not sign out. Try again or close this tab.");
+      setBusy(false);
+    }
+  }
+
+  if (!ready) {
+    return (
+      <main className="mx-auto max-w-7xl px-6 py-16 sm:px-10">
+        {error ? (
+          <>
+            <p role="alert">{error}</p>
+            <button className="mt-4 underline" disabled={busy} onClick={signOut} type="button">Sign in again</button>
+          </>
+        ) : <p role="status">Opening the private editor…</p>}
+      </main>
+    );
   }
 
   return (
     <div className="min-h-screen bg-[#fbfaf7] text-zinc-900">
       <header className="mx-auto flex max-w-7xl items-center justify-between px-6 py-6 sm:px-10">
         <Link className="font-serif text-lg font-semibold" href="/">Nosson Berger</Link>
-        <button className="text-sm text-zinc-600 hover:text-zinc-950" onClick={signOut} type="button">Sign out</button>
+        <button className="text-sm text-zinc-600 hover:text-zinc-950" disabled={busy} onClick={signOut} type="button">Sign out</button>
       </header>
       <main className="mx-auto max-w-7xl px-6 pb-16 sm:px-10">
         <div className="flex flex-wrap items-end justify-between gap-4 border-b border-zinc-200 pb-6">
