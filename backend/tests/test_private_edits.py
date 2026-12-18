@@ -1,0 +1,124 @@
+import boto3
+import pytest
+from fastapi.testclient import TestClient
+from moto import mock_aws
+
+from app.auth import require_author
+from app.main import app
+from app.routes.posts import get_posts_table
+from scripts import create_local_table
+
+PATH = "/api/author/posts"
+PUBLIC = "/api/posts"
+OLD = {"title": "First", "slug": "first", "excerpt": "Summary", "body_markdown": "Old text"}
+NEW = dict(OLD, title="Secret title", excerpt="Secret excerpt", body_markdown="Secret body")
+
+
+@pytest.fixture
+def blog(monkeypatch):
+    with mock_aws():
+        monkeypatch.setenv("AWS_DEFAULT_REGION", "us-east-1")
+        monkeypatch.setenv("POSTS_TABLE_NAME", "test-blog")
+        client = boto3.client("dynamodb")
+        # Use the repository's schema, with no loopback server or AWS calls.
+        with monkeypatch.context() as patch:
+            patch.setattr(boto3, "client", lambda *args, **kwargs: client)
+            create_local_table.main()
+        table = boto3.resource("dynamodb").Table("test-blog")
+        app.dependency_overrides[get_posts_table] = lambda: table
+        app.dependency_overrides[require_author] = lambda: {"sub": "fixture"}
+        try:
+            yield TestClient(app), table
+        finally:
+            app.dependency_overrides.clear()
+
+
+def url(post, action=""):
+    return f"{PATH}/{post['id']}{action}?version={post['version']}"
+
+
+def test_edit_promote_and_withdraw(blog):
+    api, table = blog
+    draft = api.post(PATH, json=OLD).json()
+    assert api.get(PUBLIC + "/first").status_code == 404
+    live = api.post(url(draft, "/publish")).json()
+    saved = api.put(url(live), json=NEW).json()
+    assert saved["has_private_changes"]
+    assert api.get(PATH).json() == [saved]
+    assert api.get(PUBLIC).json()[0]["title"] == OLD["title"]
+    public = api.get(PUBLIC + "/first").json()
+    assert public["body_markdown"] == OLD["body_markdown"]
+    assert set(public) == {*OLD, "published_at", "id"}
+    for index in ("PublishedPostsIndex", "SlugIndex", "AuthorPostsIndex"):
+        assert "Secret" not in str(table.scan(IndexName=index)["Items"])
+    assert api.post(url(live, "/publish")).status_code == 409
+    assert api.put(url(saved), json=dict(NEW, slug="other")).status_code == 409
+    promoted = api.post(url(saved, "/publish")).json()
+    assert not promoted["has_private_changes"]
+    assert api.get(PUBLIC).json()[0]["title"] == NEW["title"]
+    assert api.get(PUBLIC + "/first").json()["body_markdown"] == NEW["body_markdown"]
+    saved = api.put(url(promoted), json=OLD).json()
+    pending = dict(OLD, body_markdown="Still private")
+    hidden = api.post(url(saved, "/unpublish"), json=pending).json()
+    assert hidden["body_markdown"] == "Still private"
+    assert api.get(PATH).json() == [hidden]
+    assert api.post(url(saved, "/publish")).status_code == 409
+    assert api.get(PUBLIC).json() == []
+    assert api.get(PUBLIC + "/first").status_code == 404
+    assert api.post(PATH, json=OLD).status_code == 409
+    assert api.delete(url(hidden)).status_code == 204
+    assert not table.scan()["Items"]
+
+
+@pytest.mark.parametrize("published", [False, True])
+def test_legacy_inline_body_and_large_edits(blog, published):
+    api, table = blog
+    draft = api.post(PATH, json=OLD).json()
+    if published:
+        api.post(url(draft, "/publish"))
+    key = {"PK": f"POST#{draft['id']}", "SK": "POST"}
+    inline = table.get_item(Key=key)["Item"]
+    inline.update(OLD)
+    for field in ("version", "draft_version", "slug_locked"):
+        inline.pop(field, None)
+    table.delete_item(Key={**key, "SK": "DRAFT"})
+    table.put_item(Item=inline)
+    legacy = api.get(PATH).json()[0]
+    assert legacy["version"] == "legacy"
+    assert legacy["slug_locked"] == published
+    large = dict(NEW, body_markdown="x" * 300_000)
+    saved = api.put(url(legacy), json=large).json()
+    assert api.get(PATH).json()[0]["body_markdown"] == large["body_markdown"]
+    assert api.put(url(legacy), json=OLD).status_code == 409
+    if published:
+        assert api.get(PUBLIC + "/first").json()["title"] == OLD["title"]
+    promoted = api.post(url(saved, "/publish")).json()
+    assert api.put(url(promoted), json=dict(large, body_markdown="y" * 300_000)).status_code == 200
+    assert api.get(PUBLIC + "/first").json()["body_markdown"] == large["body_markdown"]
+
+
+def test_conflicting_save_between_read_and_publish(blog, monkeypatch):
+    api, table = blog
+    draft = api.post(PATH, json=OLD).json()
+    live = api.post(url(draft, "/publish")).json()
+    write = table.meta.client.transact_write_items
+
+    def race(**kwargs):
+        monkeypatch.setattr(table.meta.client, "transact_write_items", write)
+        assert api.put(url(live), json=NEW).status_code == 200
+        return write(**kwargs)
+
+    monkeypatch.setattr(table.meta.client, "transact_write_items", race)
+    assert api.post(url(live, "/publish"), json=dict(NEW, title="Stale tab")).status_code == 409
+    assert api.get(PATH).json()[0]["title"] == NEW["title"]
+    assert api.get(PUBLIC + "/first").json()["title"] == OLD["title"]
+
+
+def test_stale_indexes_cannot_resurrect_withdrawn_text(blog, monkeypatch):
+    api, table = blog
+    draft = api.post(PATH, json=OLD).json()
+    live = api.post(url(draft, "/publish")).json()
+    assert api.post(url(live, "/unpublish")).status_code == 200
+    monkeypatch.setattr(table, "query", lambda **kwargs: {"Items": [live]})
+    assert api.get(PUBLIC).json() == []
+    assert api.get(PUBLIC + "/first").status_code == 404

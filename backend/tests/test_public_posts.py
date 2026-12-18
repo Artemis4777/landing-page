@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import pytest
 from fastapi import HTTPException
@@ -25,6 +25,10 @@ def post_item(*, post_id: str, slug: str, status: str) -> dict[str, str]:
 class FakeTable:
     def __init__(self, items: list[dict[str, str]]):
         self.items = items
+
+    def get_item(self, *, Key, ConsistentRead):
+        assert ConsistentRead
+        return {"Item": next(item for item in self.items if Key["PK"] == "POST#" + item["id"])}
 
     def query(self, **_kwargs):
         return {"Items": self.items}
@@ -55,4 +59,4 @@ def test_public_slug_route_returns_markdown_for_published_post():
 
     assert result.slug == "public-note"
     assert result.body_markdown == "Private notes stay private."
-    assert result.published_at == datetime(2026, 12, 12, 10, 0, tzinfo=timezone.utc)
+    assert result.published_at == datetime(2026, 12, 12, 10, 0, tzinfo=UTC)

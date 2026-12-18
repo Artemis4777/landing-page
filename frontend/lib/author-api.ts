@@ -7,6 +7,9 @@ export type AuthorPost = {
   excerpt: string | null;
   body_markdown: string;
   status: "draft" | "published";
+  version: string;
+  has_private_changes: boolean;
+  slug_locked: boolean;
   created_at: string;
   updated_at: string;
   published_at: string | null;
@@ -45,21 +48,24 @@ export function listAuthorPosts(token: string) {
   return authorRequest<AuthorPost[]>("/api/author/posts", token);
 }
 
-export function saveAuthorPost(token: string, post: PostInput, id?: string) {
-  return authorRequest<AuthorPost>(id ? `/api/author/posts/${id}` : "/api/author/posts", token, {
-    method: id ? "PUT" : "POST",
-    body: JSON.stringify(post),
+function postPath(post: AuthorPost, action = "") {
+  return `/api/author/posts/${post.id}${action}?version=${encodeURIComponent(post.version)}`;
+}
+
+export function saveAuthorPost(token: string, data: PostInput, post?: AuthorPost) {
+  return authorRequest<AuthorPost>(post ? postPath(post) : "/api/author/posts", token, {
+    method: post ? "PUT" : "POST",
+    body: JSON.stringify(data),
   });
 }
 
-export function publishAuthorPost(token: string, id: string) {
-  return authorRequest<AuthorPost>(`/api/author/posts/${id}/publish`, token, { method: "POST" });
+export function changePostPublication(token: string, post: AuthorPost, data: PostInput, publish: boolean) {
+  return authorRequest<AuthorPost>(postPath(post, publish ? "/publish" : "/unpublish"), token, {
+    method: "POST",
+    body: JSON.stringify(data),
+  });
 }
 
-export function unpublishAuthorPost(token: string, id: string) {
-  return authorRequest<AuthorPost>(`/api/author/posts/${id}/unpublish`, token, { method: "POST" });
-}
-
-export function deleteAuthorPost(token: string, id: string) {
-  return authorRequest<void>(`/api/author/posts/${id}`, token, { method: "DELETE" });
+export function deleteAuthorPost(token: string, post: AuthorPost) {
+  return authorRequest<void>(postPath(post), token, { method: "DELETE" });
 }

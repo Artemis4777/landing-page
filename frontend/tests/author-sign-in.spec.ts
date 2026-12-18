@@ -70,7 +70,9 @@ async function mockCognito(page: Page, options: { forceNewPassword?: boolean; de
 
 test("temporary password, draft privacy, publish and unpublish, and tab sign-out", async ({ page }) => {
   await mockCognito(page, { forceNewPassword: true, refresh: true });
-  let post: Record<string, string> | null = null;
+  let post: { version: string; status: string; slug_locked: boolean } | null = null;
+  let live: Record<string, string> | null = null;
+  const writes: string[] = [];
   await page.route(`${api}/**`, async (route) => {
     const req = route.request();
     if (req.method() === "OPTIONS") return route.fulfill({ status: 204, headers: cors });
@@ -78,15 +80,18 @@ test("temporary password, draft privacy, publish and unpublish, and tab sign-out
     if (path.startsWith("/api/author/")) {
       expect(req.headers()["authorization"]).toMatch(/^Bearer /);
       if (req.method() === "GET") return route.fulfill({ headers: cors, json: post ? [post] : [] });
-      if (path.endsWith("/publish") || path.endsWith("/unpublish")) {
-        post = { ...post, status: path.endsWith("/publish") ? "published" : "draft" };
-      } else {
-        post = { ...req.postDataJSON(), id: "fixture-post", status: post?.status ?? "draft" };
-      }
+      if (post) expect(new URL(req.url()).searchParams.get("version")).toBe(post.version);
+      writes.push(req.method() + " " + path);
+      const data = req.postDataJSON();
+      if (path.endsWith("/publish")) live = data;
+      if (path.endsWith("/unpublish")) live = null;
+      post = { ...data, id: "fixture-post", version: String(writes.length),
+        status: live ? "published" : "draft", slug_locked: Boolean(live || post?.slug_locked),
+        has_private_changes: Boolean(live && req.method() === "PUT") };
       return route.fulfill({ headers: cors, json: post });
     }
     if (path === "/api/posts/fixture-notes") {
-      return post?.status === "published" ? route.fulfill({ headers: cors, json: post }) : route.fulfill({ status: 404, headers: cors });
+      return live ? route.fulfill({ headers: cors, json: live }) : route.fulfill({ status: 404, headers: cors });
     }
     throw new Error(`Unexpected blog request: ${path}`);
   });
@@ -101,22 +106,43 @@ test("temporary password, draft privacy, publish and unpublish, and tab sign-out
   await expect(page.getByRole("heading", { name: "Your writing" })).toBeVisible();
   await refreshRequest;
   await page.getByLabel("Title", { exact: true }).fill("Fixture notes");
-  await page.getByLabel("Post in Markdown", { exact: true }).fill("A **private** paragraph.");
+  await page.getByRole("textbox", { name: "Post in Markdown", exact: true }).fill("A **private** paragraph.");
   await page.getByRole("button", { name: "Save draft" }).click();
-  await expect(page.getByRole("status")).toHaveText("Draft saved.");
+  await expect(page.getByRole("main").getByRole("status")).toHaveText("Draft saved.");
   async function publicStatus() {
     return page.evaluate(async (url) => (await fetch(url)).status, `${api}/api/posts/fixture-notes`);
   }
   expect(await publicStatus()).toBe(404);
   await page.getByRole("button", { name: "Publish", exact: true }).click();
-  await expect(page.getByRole("status")).toHaveText("Post published.");
+  await expect(page.getByRole("main").getByRole("status")).toHaveText("Post published.");
   expect(await publicStatus()).toBe(200);
   await page.reload();
   await expect(page.getByRole("heading", { name: "Your writing" })).toBeVisible();
   await page.getByRole("button", { name: /Fixture notes/ }).click();
+  const title = page.getByLabel("Title", { exact: true });
+  const body = page.getByRole("textbox", { name: "Post in Markdown", exact: true });
+  const readPublic = () => page.evaluate(async (url) => (await fetch(url)).json(), `${api}/api/posts/fixture-notes`);
+  await expect(page.getByLabel("URL slug")).not.toBeEditable();
+  await title.fill("Private revision");
+  await body.fill("Revised paragraph");
+  await page.getByRole("button", { name: "Save draft" }).click();
+  await expect(page.getByRole("main").getByRole("status")).toHaveText("Draft saved.");
+  expect(await readPublic()).toMatchObject({ title: "Fixture notes", body_markdown: "A **private** paragraph." });
+  await page.reload();
+  await page.getByRole("button", { name: /Private revision/ }).click();
+  await expect(body).toHaveValue("Revised paragraph");
+  await page.getByRole("button", { name: "Publish changes" }).click();
+  await expect(page.getByRole("main").getByRole("status")).toHaveText("Changes published.");
+  expect(await readPublic()).toMatchObject({ title: "Private revision", body_markdown: "Revised paragraph" });
+  await body.fill("Unsubmitted changes");
+  writes.length = 0;
   await page.getByRole("button", { name: "Unpublish" }).click();
-  await expect(page.getByRole("status")).toHaveText(/Post unpublished/);
+  await expect(page.getByRole("main").getByRole("status")).toHaveText(/Post unpublished/);
   expect(await publicStatus()).toBe(404);
+  expect(writes).toEqual(["POST /api/author/posts/fixture-post/unpublish"]);
+  await page.reload();
+  await page.getByRole("button", { name: /Private revision/ }).click();
+  await expect(body).toHaveValue("Unsubmitted changes");
   await page.getByRole("button", { name: "Sign out" }).click();
   await expect(page).toHaveURL("/author/sign-in");
   await page.goto("/author");

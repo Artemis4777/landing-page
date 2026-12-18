@@ -2,16 +2,15 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 
 import { MarkdownContent } from "@/components/markdown-content";
 import {
   AuthorRequestError,
   deleteAuthorPost,
   listAuthorPosts,
-  publishAuthorPost,
+  changePostPublication,
   saveAuthorPost,
-  unpublishAuthorPost,
   type AuthorPost,
   type PostInput,
 } from "@/lib/author-api";
@@ -49,10 +48,11 @@ export default function AuthorPage() {
   const [notice, setNotice] = useState<string | null>(null);
   const [ready, setReady] = useState(false);
 
-  const refresh = useCallback(async (sessionToken: string) => {
-    const result = await listAuthorPosts(sessionToken);
-    setPosts(result);
-  }, []);
+  const selected = posts.find((post) => post.id === selectedId);
+  const published = selected?.status === "published";
+  const valid = Boolean(form.title && form.slug && form.body_markdown);
+  const edited = selected && (selected.title !== form.title || selected.body_markdown !== form.body_markdown
+    || (selected.excerpt ?? "") !== (form.excerpt ?? ""));
 
   useEffect(() => {
     let active = true;
@@ -102,54 +102,37 @@ export default function AuthorPage() {
     setNotice(null);
   }
 
-  async function save() {
+  async function save(action: "save" | "publish" | "unpublish") {
     setBusy(true);
     setError(null);
     setNotice(null);
     try {
       const token = await requireAuthorToken();
-      const saved = await saveAuthorPost(token, form, selectedId);
+      const saved = action === "save" || !selected
+        ? await saveAuthorPost(token, form, selected)
+        : await changePostPublication(token, selected, form, action === "publish");
+      // The author index may still reflect a previous write.
+      setPosts((current) => [saved, ...current.filter((post) => post.id !== saved.id)]);
       setSelectedId(saved.id);
-      setForm({ title: saved.title, slug: saved.slug, excerpt: saved.excerpt ?? "", body_markdown: saved.body_markdown });
-      await refresh(token);
-      setNotice("Draft saved.");
+      setSlugEdited(true);
+      setNotice(action === "save" ? "Draft saved."
+        : action === "unpublish" ? "Post unpublished and returned to drafts."
+        : published ? "Changes published." : "Post published.");
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Could not save this draft.");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function changePublication(publish: boolean) {
-    if (!selectedId) return;
-    setBusy(true);
-    setError(null);
-    setNotice(null);
-    try {
-      const token = await requireAuthorToken();
-      const saved = await saveAuthorPost(token, form, selectedId);
-      const updated = publish
-        ? await publishAuthorPost(token, saved.id)
-        : await unpublishAuthorPost(token, saved.id);
-      setForm({ title: saved.title, slug: saved.slug, excerpt: saved.excerpt ?? "", body_markdown: saved.body_markdown });
-      await refresh(token);
-      setNotice(publish ? "Post published." : "Post unpublished and returned to drafts.");
-      setSelectedId(updated.id);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Could not update the post.");
+      setError(cause instanceof Error ? cause.message : "Could not save this post.");
     } finally {
       setBusy(false);
     }
   }
 
   async function removePost() {
-    if (!selectedId || !window.confirm("Delete this post permanently?")) return;
+    if (!selected || !window.confirm("Delete this post permanently?")) return;
     setBusy(true);
     setError(null);
     try {
       const token = await requireAuthorToken();
-      await deleteAuthorPost(token, selectedId);
-      await refresh(token);
+      await deleteAuthorPost(token, selected);
+      setPosts((current) => current.filter((post) => post.id !== selected.id));
       startNewPost();
       setNotice("Post deleted.");
     } catch (cause) {
@@ -195,7 +178,7 @@ export default function AuthorPage() {
             <p className="text-xs font-medium uppercase tracking-[0.22em] text-emerald-800">Private workspace</p>
             <h1 className="mt-3 font-serif text-4xl tracking-tight">Your writing</h1>
           </div>
-          <button className="rounded-md bg-emerald-900 px-4 py-2.5 text-sm font-medium text-white hover:bg-emerald-800" onClick={startNewPost} type="button">
+          <button className="rounded-md bg-emerald-900 px-4 py-2.5 text-sm font-medium text-white hover:bg-emerald-800" disabled={busy} onClick={startNewPost} type="button">
             New post
           </button>
         </div>
@@ -209,9 +192,9 @@ export default function AuthorPage() {
               <ul className="mt-3 divide-y divide-zinc-200 border-y border-zinc-200">
                 {posts.map((post) => (
                   <li key={post.id}>
-                    <button className={`w-full py-3 text-left ${selectedId === post.id ? "text-emerald-900" : "text-zinc-700 hover:text-zinc-950"}`} onClick={() => editPost(post)} type="button">
+                    <button className={`w-full py-3 text-left ${selectedId === post.id ? "text-emerald-900" : "text-zinc-700 hover:text-zinc-950"}`} disabled={busy} onClick={() => editPost(post)} type="button">
                       <span className="block truncate text-sm font-medium">{post.title || "Untitled"}</span>
-                      <span className="mt-1 block text-xs capitalize text-zinc-500">{post.status}</span>
+                      <span className="mt-1 block text-xs capitalize text-zinc-500">{post.has_private_changes ? "Published · Private edits" : post.status}</span>
                     </button>
                   </li>
                 ))}
@@ -226,17 +209,30 @@ export default function AuthorPage() {
                 <button className="rounded-md border border-zinc-300 px-3 py-2 text-sm hover:bg-white" onClick={() => setPreview(!preview)} type="button">
                   {preview ? "Edit Markdown" : "Preview"}
                 </button>
-                <button className="rounded-md bg-zinc-900 px-3 py-2 text-sm font-medium text-white hover:bg-zinc-700 disabled:opacity-50" disabled={busy || !form.title || !form.slug || !form.body_markdown} onClick={save} type="button">
+                <button className="rounded-md bg-zinc-900 px-3 py-2 text-sm font-medium text-white hover:bg-zinc-700 disabled:opacity-50" disabled={busy || !valid} onClick={() => void save("save")} type="button">
                   {busy ? "Saving…" : "Save draft"}
                 </button>
-                {selectedId ? (
-                  <button className="rounded-md bg-emerald-900 px-3 py-2 text-sm font-medium text-white hover:bg-emerald-800 disabled:opacity-50" disabled={busy} onClick={() => void changePublication(posts.find((post) => post.id === selectedId)?.status !== "published")} type="button">
-                    {posts.find((post) => post.id === selectedId)?.status === "published" ? "Unpublish" : "Publish"}
+                {selected && (
+                  <button className="rounded-md bg-emerald-900 px-3 py-2 text-sm font-medium text-white hover:bg-emerald-800 disabled:opacity-50"
+                    disabled={busy || !valid || (published && !edited && !selected.has_private_changes)}
+                    onClick={() => void save("publish")} type="button">
+                    {published ? "Publish changes" : "Publish"}
                   </button>
-                ) : null}
+                )}
+                {published && (
+                  <button className="rounded-md border border-zinc-300 px-3 py-2 text-sm disabled:opacity-50"
+                    disabled={busy || !valid} onClick={() => void save("unpublish")} type="button">
+                    Unpublish
+                  </button>
+                )}
               </div>
             </div>
 
+            {published && (
+              <p className="mt-4 text-sm text-zinc-600">
+                Readers see the last published version until you publish changes. Unpublish hides the post and saves these edits privately.
+              </p>
+            )}
             {error ? <p className="mt-4 rounded-md bg-red-50 p-3 text-sm text-red-800" role="alert">{error}</p> : null}
             {notice ? <p className="mt-4 rounded-md bg-emerald-50 p-3 text-sm text-emerald-900" role="status">{notice}</p> : null}
 
@@ -250,29 +246,29 @@ export default function AuthorPage() {
               <div className="mt-6 space-y-5">
                 <label className="block text-sm font-medium text-zinc-700">
                   Title
-                  <input className="mt-2 w-full rounded-md border border-zinc-300 bg-white px-3 py-2.5 text-base font-normal outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/20" maxLength={200} onChange={(event) => {
+                  <input disabled={busy} className="mt-2 w-full rounded-md border border-zinc-300 bg-white px-3 py-2.5 text-base font-normal outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/20" maxLength={200} onChange={(event) => {
                     const title = event.target.value;
                     setForm((current) => ({ ...current, title, ...(slugEdited ? {} : { slug: makeSlug(title) }) }));
                   }} value={form.title} />
                 </label>
                 <label className="block text-sm font-medium text-zinc-700">
                   URL slug
-                  <input className="mt-2 w-full rounded-md border border-zinc-300 bg-white px-3 py-2.5 font-mono text-sm font-normal outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/20" maxLength={160} onChange={(event) => {
+                  <input disabled={busy} className="mt-2 w-full rounded-md border border-zinc-300 bg-white px-3 py-2.5 font-mono text-sm font-normal outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/20" readOnly={selected?.slug_locked} maxLength={160} onChange={(event) => {
                     setSlugEdited(true);
                     setForm((current) => ({ ...current, slug: makeSlug(event.target.value) }));
                   }} value={form.slug} />
                 </label>
                 <label className="block text-sm font-medium text-zinc-700">
                   Excerpt <span className="font-normal text-zinc-500">(optional)</span>
-                  <textarea className="mt-2 min-h-20 w-full rounded-md border border-zinc-300 bg-white px-3 py-2.5 font-normal outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/20" maxLength={500} onChange={(event) => setForm((current) => ({ ...current, excerpt: event.target.value }))} value={form.excerpt ?? ""} />
+                  <textarea disabled={busy} className="mt-2 min-h-20 w-full rounded-md border border-zinc-300 bg-white px-3 py-2.5 font-normal outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/20" maxLength={500} onChange={(event) => setForm((current) => ({ ...current, excerpt: event.target.value }))} value={form.excerpt ?? ""} />
                 </label>
                 <label className="block text-sm font-medium text-zinc-700">
                   Post in Markdown
-                  <textarea className="mt-2 min-h-[28rem] w-full rounded-md border border-zinc-300 bg-white px-3 py-3 font-mono text-sm leading-6 outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/20" onChange={(event) => setForm((current) => ({ ...current, body_markdown: event.target.value }))} placeholder="Start writing…" value={form.body_markdown} />
+                  <textarea disabled={busy} className="mt-2 min-h-[28rem] w-full rounded-md border border-zinc-300 bg-white px-3 py-3 font-mono text-sm leading-6 outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/20" onChange={(event) => setForm((current) => ({ ...current, body_markdown: event.target.value }))} placeholder="Start writing…" value={form.body_markdown} />
                 </label>
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <p className="text-xs text-zinc-500">Markdown is saved as a private draft until you publish it.</p>
-                  {selectedId ? <button className="text-sm text-red-700 hover:text-red-900" onClick={removePost} type="button">Delete post</button> : null}
+                  {selectedId ? <button className="text-sm text-red-700 hover:text-red-900" disabled={busy} onClick={removePost} type="button">Delete post</button> : null}
                 </div>
               </div>
             )}
