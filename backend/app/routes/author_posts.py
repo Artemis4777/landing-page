@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 from uuid import uuid4
@@ -9,6 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from app.auth import require_author
 from app.routes.posts import get_posts_table
 from app.schemas.author_posts import AuthorPost, PostDraftInput
+from app.static_site import stage_publication
 
 router = APIRouter(prefix="/api/author/posts", tags=["author posts"])
 AuthorIdentity = Annotated[dict[str, Any], Depends(require_author)]
@@ -142,7 +144,8 @@ def _save(
                 post.pop(field, None)
         post["draft_version"] = revision
         draft = {"version": revision, "content": content}
-    _commit(table, post_id, version, post, draft)
+    with stage_publication(table, post_id, post) if action != "save" else nullcontext():
+        _commit(table, post_id, version, post, draft)
     return AuthorPost(
         **{**post, **content}, has_private_changes=draft is not None and post["status"] == "published"
     )
@@ -197,5 +200,6 @@ def unpublish_post(
 
 @router.delete("/{post_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_post(post_id: str, version: str, table: PostsTable, _author: AuthorIdentity) -> None:
-    _current(table, post_id, version)
-    _commit(table, post_id, version, None, None)
+    post, _ = _current(table, post_id, version)
+    with stage_publication(table, post_id, None) if post["status"] == "published" else nullcontext():
+        _commit(table, post_id, version, None, None)

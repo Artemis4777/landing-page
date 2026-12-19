@@ -9,6 +9,8 @@ Build a personal landing page and blog that makes writing and publishing posts a
 
 ## Current repository state
 
+- [Local static publishing proof](local-static.md) connects the editor to an optional HTML and CSS build. Hosted rendering and delivery remain open.
+
 - The frontend has a personal landing page, public blog listing, individual post pages, safe Markdown rendering, a local mock sign-in page, and a Markdown author editor with preview and publish controls. Production Cognito sign-in remains.
 - The backend is a FastAPI application with public published-post reads, Cognito-protected author post routes, Pydantic response schemas, and a Mangum Lambda handler.
 - The API is wired for DynamoDB, and a local DynamoDB service/table initializer is included. Local mock author sign-in is enabled only when explicitly configured with a loopback DynamoDB endpoint. Backend CloudFormation templates include private S3 image storage and CloudFront delivery; the stacks have not been deployed. Image insertion remains.

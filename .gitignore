@@ -20,3 +20,5 @@ env/
 
 # IDE (optional)
 .idea/
+
+/backend/.local-site/
