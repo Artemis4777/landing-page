@@ -29,7 +29,14 @@ Resources:
             ]
           }
 
+  RunnerImages:
+    Type: AWS::ECR::Repository
+    Properties:
+      ImageTagMutability: IMMUTABLE
+      ImageScanningConfiguration: {ScanOnPush: true}
 Outputs:
+  RunnerImageRepositoryUri:
+    Value: !GetAtt RunnerImages.RepositoryUri
   ApiImageRepositoryUri:
     Description: URI to tag and push the API container image.
     Value: !GetAtt ApiImageRepository.RepositoryUri

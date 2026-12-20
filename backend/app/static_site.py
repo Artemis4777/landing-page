@@ -56,6 +56,7 @@ def _render(posts: list[dict], directory: Path) -> None:
         input=json.dumps(posts),
         text=True,
         check=True,
+        capture_output=True,
         timeout=60,
     )
 

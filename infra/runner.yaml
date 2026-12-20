@@ -1,6 +1,21 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Description: Dedicated pull runner for one reader and one release table.
 Parameters:
+  RunnerImageUri:
+    Type: String
+    AllowedPattern: '.+@sha256:[a-f0-9]{64}'
+  ReleaseStreamArn:
+    Type: String
+  DeliveryEnabled:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['false', 'true']
+  ReaderInstance: {Type: String, MinLength: 1}
+  ReaderGroup: {Type: String, MinLength: 1}
+  InactiveCanary: {Type: String, MinLength: 1}
+  PreviewCanary: {Type: String, MinLength: 1}
+  LoginOrigin: {Type: String, MinLength: 1}
+  LoginPath: {Type: String, MinLength: 1}
   OperatorRole:
     Type: String
     AllowedPattern: '[a-zA-Z0-9+=,.@_-]{1,64}'
@@ -13,6 +28,8 @@ Parameters:
   ProductionAliasName:
     Type: String
     AllowedPattern: '[a-zA-Z0-9-]+'
+Conditions:
+  Active: !Equals [!Ref DeliveryEnabled, 'true']
 Resources:
   Runner:
     Type: AWS::IAM::Role
@@ -24,11 +41,23 @@ Resources:
             Principal:
               AWS: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${OperatorRole}
             Action: sts:AssumeRole
+          - Effect: Allow
+            Principal: {Service: lambda.amazonaws.com}
+            Action: sts:AssumeRole
       Policies:
         - PolicyName: PublishReader
           PolicyDocument:
             Version: '2012-10-17'
             Statement:
+              - Effect: Allow
+                Action: [dynamodb:GetRecords, dynamodb:GetShardIterator, dynamodb:DescribeStream, dynamodb:ListStreams]
+                Resource: !Ref ReleaseStreamArn
+              - Effect: Allow
+                Action: [sqs:SendMessage, sqs:ReceiveMessage, sqs:DeleteMessage, sqs:GetQueueAttributes]
+                Resource: !GetAtt Checks.Arn
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt WorkerLogs.Arn
               - Effect: Allow
                 Action: [dynamodb:GetItem, dynamodb:Scan, dynamodb:Query]
                 Resource: !Sub arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${ReleaseTableName}
@@ -63,6 +92,66 @@ Resources:
                 Condition:
                   StringEquals:
                     aws:RequestedRegion: !Ref AWS::Region
+  WorkerLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      RetentionInDays: 14
+  Worker:
+    Type: AWS::Lambda::Function
+    Properties:
+      PackageType: Image
+      Code: {ImageUri: !Ref RunnerImageUri}
+      Role: !GetAtt Runner.Arn
+      LoggingConfig: {LogGroup: !Ref WorkerLogs}
+      MemorySize: 2048
+      Timeout: 900
+      ReservedConcurrentExecutions: 1
+      Environment:
+        Variables:
+          CHECK_QUEUE: !Ref Checks
+          RELEASE_TABLE: !Ref ReleaseTableName
+          READER_PRODUCTION_ARN: !Sub arn:${AWS::Partition}:amplifygen3:${AWS::Region}:${AWS::AccountId}:app/${AppName}/environment/production
+          READER_INSTANCE: !Ref ReaderInstance
+          READER_GROUP: !Ref ReaderGroup
+          INACTIVE_CANARY: !Ref InactiveCanary
+          PREVIEW_CANARY: !Ref PreviewCanary
+          LOGIN_ORIGIN: !Ref LoginOrigin
+          LOGIN_PATH: !Ref LoginPath
+  Changes:
+    Type: AWS::Lambda::EventSourceMapping
+    Properties:
+      Enabled: !If [Active, true, false]
+      FunctionName: !Ref Worker
+      EventSourceArn: !Ref ReleaseStreamArn
+      StartingPosition: TRIM_HORIZON
+      BatchSize: 1
+      MaximumRetryAttempts: 5
+      MaximumRecordAgeInSeconds: 86400
+      FilterCriteria:
+        Filters:
+          - Pattern: '{"dynamodb":{"Keys":{"PK":{"S":["SITE"]},"SK":{"S":["PUBLICATION"]}},"NewImage":{"revision":{"N":["0"]},"state":{"S":["pending"]}}}}'
+  FailedChecks:
+    Type: AWS::SQS::Queue
+    Properties:
+      MessageRetentionPeriod: 1209600
+      SqsManagedSseEnabled: true
+  Checks:
+    Type: AWS::SQS::Queue
+    Properties:
+      SqsManagedSseEnabled: true
+      DelaySeconds: 90
+      VisibilityTimeout: 5400
+      MessageRetentionPeriod: 86400
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt FailedChecks.Arn
+        maxReceiveCount: 4
+  FollowUp:
+    Type: AWS::Lambda::EventSourceMapping
+    Properties:
+      Enabled: !If [Active, true, false]
+      FunctionName: !Ref Worker
+      EventSourceArn: !GetAtt Checks.Arn
+      BatchSize: 1
 Outputs:
   RunnerArn:
     Value: !GetAtt Runner.Arn
