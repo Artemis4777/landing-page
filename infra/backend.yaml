@@ -5,11 +5,25 @@ Parameters:
   ApiImageUri:
     Type: String
     Description: Immutable ECR image URI, including its release tag.
-  AllowedOrigins:
-    Type: CommaDelimitedList
-    Description: Required browser origins allowed to call the API and upload images.
 
 Resources:
+  ReleaseTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      SSESpecification:
+        SSEEnabled: true
+      AttributeDefinitions:
+        - {AttributeName: PK, AttributeType: S}
+        - {AttributeName: SK, AttributeType: S}
+      KeySchema:
+        - {AttributeName: PK, KeyType: HASH}
+        - {AttributeName: SK, KeyType: RANGE}
+
   PostsTable:
     Type: AWS::DynamoDB::Table
     DeletionPolicy: Retain
@@ -68,32 +82,6 @@ Resources:
           Projection:
             ProjectionType: ALL
 
-  ImagesBucket:
-    Type: AWS::S3::Bucket
-    DeletionPolicy: Retain
-    UpdateReplacePolicy: Retain
-    Properties:
-      BucketEncryption:
-        ServerSideEncryptionConfiguration:
-          - ServerSideEncryptionByDefault:
-              SSEAlgorithm: AES256
-      PublicAccessBlockConfiguration:
-        BlockPublicAcls: true
-        BlockPublicPolicy: true
-        IgnorePublicAcls: true
-        RestrictPublicBuckets: true
-      VersioningConfiguration:
-        Status: Enabled
-      CorsConfiguration:
-        CorsRules:
-          - AllowedOrigins: !Ref AllowedOrigins
-            AllowedMethods:
-              - POST
-            AllowedHeaders:
-              - Content-Type
-            ExposedHeaders:
-              - ETag
-            MaxAge: 3000
 
   AuthorPool:
     Type: AWS::Cognito::UserPool
@@ -150,74 +138,10 @@ Resources:
         IdToken: minutes
         RefreshToken: days
 
-  ImagesOriginAccessControl:
-    Type: AWS::CloudFront::OriginAccessControl
-    Properties:
-      OriginAccessControlConfig:
-        Name: !Sub "${AWS::StackName}-images-origin"
-        Description: Restrict the image bucket to its CloudFront distribution.
-        OriginAccessControlOriginType: s3
-        SigningBehavior: always
-        SigningProtocol: sigv4
-
-  ImagesResponseHeadersPolicy:
-    Type: AWS::CloudFront::ResponseHeadersPolicy
-    Properties:
-      ResponseHeadersPolicyConfig:
-        Name: !Sub "${AWS::StackName}-images-security-headers"
-        Comment: Prevent browsers from sniffing image responses as another content type.
-        SecurityHeadersConfig:
-          ContentTypeOptions:
-            Override: true
-
-  ImagesDistribution:
-    Type: AWS::CloudFront::Distribution
-    Properties:
-      DistributionConfig:
-        Enabled: true
-        Comment: Public delivery for approved blog image objects.
-        PriceClass: PriceClass_100
-        Origins:
-          - Id: PrivateImagesBucket
-            DomainName: !GetAtt ImagesBucket.RegionalDomainName
-            OriginAccessControlId: !Ref ImagesOriginAccessControl
-            S3OriginConfig:
-              OriginAccessIdentity: ""
-        DefaultCacheBehavior:
-          TargetOriginId: PrivateImagesBucket
-          ViewerProtocolPolicy: redirect-to-https
-          AllowedMethods:
-            - GET
-            - HEAD
-            - OPTIONS
-          CachedMethods:
-            - GET
-            - HEAD
-          Compress: true
-          CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6
-          ResponseHeadersPolicyId: !Ref ImagesResponseHeadersPolicy
-        ViewerCertificate:
-          CloudFrontDefaultCertificate: true
-
-  ImagesBucketPolicy:
-    Type: AWS::S3::BucketPolicy
-    Properties:
-      Bucket: !Ref ImagesBucket
-      PolicyDocument:
-        Version: "2012-10-17"
-        Statement:
-          - Sid: AllowCloudFrontImageReads
-            Effect: Allow
-            Principal:
-              Service: cloudfront.amazonaws.com
-            Action: s3:GetObject
-            Resource: !Sub "${ImagesBucket.Arn}/*"
-            Condition:
-              StringEquals:
-                AWS:SourceArn: !Sub "arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${ImagesDistribution}"
 
   ApiLogGroup:
     Type: AWS::Logs::LogGroup
+    UpdateReplacePolicy: Retain
     DeletionPolicy: Retain
     Properties:
       LogGroupName: !Sub "/aws/lambda/${AWS::StackName}-blog-api"
@@ -246,6 +170,10 @@ Resources:
                   - logs:CreateLogStream
                   - logs:PutLogEvents
                 Resource: !Sub "${ApiLogGroup.Arn}:*"
+              - Sid: CommitRelease
+                Effect: Allow
+                Action: [dynamodb:PutItem, dynamodb:DeleteItem, dynamodb:GetItem]
+                Resource: !GetAtt ReleaseTable.Arn
               - Sid: ReadAndWritePosts
                 Effect: Allow
                 Action:
@@ -257,12 +185,6 @@ Resources:
                 Resource:
                   - !GetAtt PostsTable.Arn
                   - !Sub "${PostsTable.Arn}/index/*"
-              - Sid: ManageImageObjects
-                Effect: Allow
-                Action:
-                  - s3:DeleteObject
-                  - s3:PutObject
-                Resource: !Sub "${ImagesBucket.Arn}/*"
 
   ApiFunction:
     Type: AWS::Lambda::Function
@@ -270,7 +192,7 @@ Resources:
       - ApiLogGroup
     Properties:
       FunctionName: !Sub "${AWS::StackName}-blog-api"
-      Description: FastAPI public blog and private author API.
+      Description: Private text editor Lambda.
       PackageType: Image
       Code:
         ImageUri: !Ref ApiImageUri
@@ -279,79 +201,22 @@ Resources:
       Timeout: 30
       Environment:
         Variables:
+          RELEASE_TABLE: !Ref ReleaseTable
           POSTS_TABLE_NAME: !Ref PostsTable
-          IMAGES_BUCKET_NAME: !Ref ImagesBucket
-          IMAGES_BASE_URL: !Sub "https://${ImagesDistribution.DomainName}"
+
           COGNITO_REGION: !Ref AWS::Region
           COGNITO_USER_POOL_ID: !Ref AuthorPool
           COGNITO_APP_CLIENT_ID: !Ref AuthorAppClient
-          CORS_ALLOWED_ORIGINS: !Join [",", !Ref AllowedOrigins]
-
-  HttpApi:
-    Type: AWS::ApiGatewayV2::Api
-    Properties:
-      Name: !Sub "${AWS::StackName}-blog-api"
-      ProtocolType: HTTP
-      CorsConfiguration:
-        AllowOrigins: !Ref AllowedOrigins
-        AllowMethods:
-          - GET
-          - POST
-          - PUT
-          - DELETE
-          - OPTIONS
-        AllowHeaders:
-          - Authorization
-          - Content-Type
-        MaxAge: 3600
-
-  ApiIntegration:
-    Type: AWS::ApiGatewayV2::Integration
-    DependsOn:
-      - ApiInvokePermission
-    Properties:
-      ApiId: !Ref HttpApi
-      IntegrationType: AWS_PROXY
-      IntegrationMethod: POST
-      IntegrationUri: !GetAtt ApiFunction.Arn
-      PayloadFormatVersion: "2.0"
-      TimeoutInMillis: 30000
-
-  ApiRoute:
-    Type: AWS::ApiGatewayV2::Route
-    Properties:
-      ApiId: !Ref HttpApi
-      RouteKey: "$default"
-      Target: !Sub "integrations/${ApiIntegration}"
-
-  ApiStage:
-    Type: AWS::ApiGatewayV2::Stage
-    DependsOn:
-      - ApiRoute
-    Properties:
-      ApiId: !Ref HttpApi
-      StageName: "$default"
-      AutoDeploy: true
-
-  ApiInvokePermission:
-    Type: AWS::Lambda::Permission
-    Properties:
-      FunctionName: !GetAtt ApiFunction.Arn
-      Action: lambda:InvokeFunction
-      Principal: apigateway.amazonaws.com
-      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*/*"
+          PRIVATE_EDITOR: "true"
 
 Outputs:
-  ApiBaseUrl:
-    Description: Base URL for the HTTP API.
-    Value: !Sub "https://${HttpApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}"
+  ReleaseTableName:
+    Value: !Ref ReleaseTable
+  EditorFunctionArn:
+    Value: !GetAtt ApiFunction.Arn
   PostsTableName:
     Value: !Ref PostsTable
-  ImagesBucketName:
-    Value: !Ref ImagesBucket
-  ImagesBaseUrl:
-    Description: Public CloudFront base URL for uploaded images.
-    Value: !Sub "https://${ImagesDistribution.DomainName}"
+
   CognitoUserPoolId:
     Value: !Ref AuthorPool
   CognitoAppClientId:

@@ -9,10 +9,13 @@ Build a personal landing page and blog that makes writing and publishing posts a
 
 ## Current repository state
 
+- [Local static publishing proof](local-static.md) connects the editor to an optional HTML and CSS build. The public hosting rehearsal uses Amplify Gen 3.
+- Local publication recovery records the intended release with the post transaction and checks it against the served directory. See the [recovery drill](local-static.md#recovery-drill).
+
 - The frontend has a personal landing page, public blog listing, individual post pages, safe Markdown rendering, a local mock sign-in page, and a Markdown author editor with preview and publish controls. Production Cognito sign-in remains.
 - The backend is a FastAPI application with public published-post reads, Cognito-protected author post routes, Pydantic response schemas, and a Mangum Lambda handler.
-- The API is wired for DynamoDB, and a local DynamoDB service/table initializer is included. Local mock author sign-in is enabled only when explicitly configured with a loopback DynamoDB endpoint. Backend CloudFormation templates include private S3 image storage and CloudFront delivery; the stacks have not been deployed. Image insertion remains.
-- The frontend uses Next.js 16.5.1. The hosting choice remains open, so the frontend can be adjusted if needed.
+- The API is wired for DynamoDB, and a local DynamoDB service/table initializer is included. Local mock author sign-in is enabled only when explicitly configured with a loopback DynamoDB endpoint. The text-only Lambda stack has no public ingress or image resources. No stacks have been deployed. Image insertion remains.
+- The frontend uses Next.js 16.5.1. See the [private editor rehearsal](private-editor.md) for the Gen 3 split.
 
 ## Settled decisions
 
@@ -29,12 +32,12 @@ Build a personal landing page and blog that makes writing and publishing posts a
 
 ## Working architecture
 
-- **Frontend:** Next.js for the public landing/blog pages and private authoring UI.
+- **Frontend:** Static public reader and separate gated Next.js editor on Amplify Gen 3 Basic.
 - **API:** FastAPI is the application boundary for reading published content and managing author content.
 - **Database:** Amazon DynamoDB on-demand.
 - **Authentication:** Amazon Cognito, configured for a private author account rather than public registration.
 - **Images:** Private Amazon S3 bucket with short-lived upload forms and CloudFront delivery.
-- **Compute/API:** API Gateway + AWS Lambda, running the FastAPI application through Mangum.
+- **Compute/API:** Same-origin editor routes invoke a private FastAPI Lambda through Mangum.
 
 ### DynamoDB access patterns
 
@@ -46,13 +49,9 @@ Build a personal landing page and blog that makes writing and publishing posts a
 
 ### Rendering and hosting
 
-These are separate choices from having distinct URLs for posts: both a static SPA and a server-rendered app can have `/blog` and `/blog/<slug>` pages.
-
-- **Current recommendation:** hybrid Next.js rendering, with public post pages rendered with their content and metadata, and client-side behavior for the private editor. The precise frontend host remains open.
-- **Valid alternative:** Next.js static export on S3 + CloudFront, with the browser fetching post data from FastAPI. This avoids a Next.js server and can show new posts immediately, but the initial HTML lacks post content, so initial loading, search indexing, link previews, and not-found status handling need more care.
-- **Another option:** generate static post pages and automatically rebuild after publish. This keeps pages CDN-served, but adds a publish-to-build workflow.
-
-The user has not committed to a rendering or frontend hosting choice. Keep application boundaries portable until that decision is made. Upgrade Next.js as needed after choosing the host.
+The public reader uses prebuilt static HTML and CSS. The
+[Amplify Gen 3 rehearsal](amplify-reader.md) covers infrastructure,
+manual promotion and recovery with fakes. The [separate runner](runner.md) pulls durable release intent and journals promotion. Operator invocation is required. Live verification remains open. Private editor hosting is separate.
 
 ## MVP acceptance criteria
 
@@ -71,7 +70,7 @@ Open the first implementation PR once a clean local setup supports the core writ
 
 ### 1. Finish the product and hosting decisions
 
-- [ ] Choose the frontend rendering/hosting model: hybrid Next.js on Amplify, static SPA on S3 + CloudFront, or static generation with automated rebuild.
+- [x] Choose separate static reader and private editor apps.
 - [ ] Choose AWS region and review expected baseline cost and recovery needs for DynamoDB, Lambda, S3, and hosting.
 - [ ] Choose Cognito sign-in flow for the single author account.
 - [ ] Decide the Markdown editor experience: preview, formatting shortcuts, and image insertion behavior.
@@ -108,7 +107,7 @@ Open the first implementation PR once a clean local setup supports the core writ
 
 ### 5. Provision and deploy AWS resources
 
-- [x] Draft CloudFormation for ECR, DynamoDB, API Gateway/Lambda, Cognito, private S3, image CloudFront, logs, and backups.
+- [x] Draft CloudFormation for ECR, DynamoDB, private Lambda, Cognito, logs, backups and separate hosting apps.
 - [ ] Add CloudFormation for the selected frontend host, custom domain, and DNS.
 - [ ] Set up separate development and production configuration without committing secrets.
 - [ ] Deploy and verify public/private access rules.

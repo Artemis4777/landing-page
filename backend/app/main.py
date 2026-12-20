@@ -3,9 +3,9 @@ import os
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.routes.author_posts import router as author_posts_router
-from app.routes.author_images import router as author_images_router
 from app.routes.auth import router as auth_router
+from app.routes.author_images import router as author_images_router
+from app.routes.author_posts import router as author_posts_router
 from app.routes.posts import router as posts_router
 from app.schemas import HealthResponse
 
@@ -32,7 +32,8 @@ app.add_middleware(
 app.include_router(posts_router)
 app.include_router(auth_router)
 app.include_router(author_posts_router)
-app.include_router(author_images_router)
+if os.getenv("PRIVATE_EDITOR") != "true":
+    app.include_router(author_images_router)
 
 
 @app.get("/", response_model=HealthResponse)

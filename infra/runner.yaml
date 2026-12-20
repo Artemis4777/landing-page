@@ -1,0 +1,68 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Dedicated pull runner for one reader and one release table.
+Parameters:
+  OperatorRole:
+    Type: String
+    AllowedPattern: '[a-zA-Z0-9+=,.@_-]{1,64}'
+  ReleaseTableName:
+    Type: String
+    AllowedPattern: '[a-zA-Z0-9_.-]{3,255}'
+  AppName:
+    Type: String
+    AllowedPattern: '[a-z][a-z0-9-]{1,38}[a-z0-9]'
+  ProductionAliasName:
+    Type: String
+    AllowedPattern: '[a-zA-Z0-9-]+'
+Resources:
+  Runner:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              AWS: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${OperatorRole}
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: PublishReader
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:Scan, dynamodb:Query]
+                Resource: !Sub arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${ReleaseTableName}
+              - Effect: Allow
+                Action: dynamodb:UpdateItem
+                Resource: !Sub arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${ReleaseTableName}
+                Condition:
+                  ForAllValues:StringEquals:
+                    dynamodb:LeadingKeys: [SITE]
+                  'Null':
+                    dynamodb:LeadingKeys: 'false'
+              - Effect: Allow
+                Action: [amplifygen3:GetApp, amplifygen3:GetIdentityProviderConfig, amplifygen3:ListDomainAssociationsForApp]
+                Resource: !Sub arn:${AWS::Partition}:amplifygen3:${AWS::Region}:${AWS::AccountId}:app/${AppName}
+              - Effect: Allow
+                Action: [amplifygen3:GetEnvironment, amplifygen3:GetAccessControl]
+                Resource:
+                  - !Sub arn:${AWS::Partition}:amplifygen3:${AWS::Region}:${AWS::AccountId}:app/${AppName}/environment/production
+                  - !Sub arn:${AWS::Partition}:amplifygen3:${AWS::Region}:${AWS::AccountId}:app/${AppName}/environment/preview
+              - Effect: Allow
+                Action: [amplifygen3:ListAliases, amplifygen3:CreateDeployment, amplifygen3:ListDeploymentsForEnvironment]
+                Resource: !Sub arn:${AWS::Partition}:amplifygen3:${AWS::Region}:${AWS::AccountId}:app/${AppName}/environment/production
+              - Effect: Allow
+                Action: amplifygen3:GetDeployment
+                Resource: !Sub arn:${AWS::Partition}:amplifygen3:${AWS::Region}:${AWS::AccountId}:app/${AppName}/environment/production/deployment/*
+              - Effect: Allow
+                Action: [amplifygen3:GetAlias, amplifygen3:UpdateAliasRouting]
+                Resource: !Sub arn:${AWS::Partition}:amplifygen3:${AWS::Region}:${AWS::AccountId}:app/${AppName}/environment/production/alias/${ProductionAliasName}
+              - Effect: Allow
+                Action: [amplifygen3:CreateSourceUpload, amplifygen3:GetSourceUpload]
+                Resource: '*'
+                Condition:
+                  StringEquals:
+                    aws:RequestedRegion: !Ref AWS::Region
+Outputs:
+  RunnerArn:
+    Value: !GetAtt Runner.Arn

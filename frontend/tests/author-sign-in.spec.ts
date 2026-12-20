@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
 const cognito = "https://cognito-idp.us-east-1.amazonaws.com/**";
-const api = "https://blog-api.example.test";
+const api = "http://127.0.0.1:3215";
 const email = "author@example.test";
 const password = "Temporary!123";
 const newPassword = "NewPassword!123";
@@ -71,14 +71,16 @@ async function mockCognito(page: Page, options: { forceNewPassword?: boolean; de
 test("temporary password, draft privacy, publish and unpublish, and tab sign-out", async ({ page }) => {
   await mockCognito(page, { forceNewPassword: true, refresh: true });
   let post: { version: string; status: string; slug_locked: boolean } | null = null;
+  let delivery = "pending";
   let live: Record<string, string> | null = null;
   const writes: string[] = [];
-  await page.route(`${api}/**`, async (route) => {
+  await page.route(`${api}/api/**`, async (route) => {
     const req = route.request();
     if (req.method() === "OPTIONS") return route.fulfill({ status: 204, headers: cors });
     const path = new URL(req.url()).pathname;
     if (path.startsWith("/api/author/")) {
       expect(req.headers()["authorization"]).toMatch(/^Bearer /);
+      if (path.endsWith("/release")) return route.fulfill({ json: { state: delivery, release_id: "release-test" } });
       if (req.method() === "GET") return route.fulfill({ headers: cors, json: post ? [post] : [] });
       if (post) expect(new URL(req.url()).searchParams.get("version")).toBe(post.version);
       writes.push(req.method() + " " + path);
@@ -114,12 +116,19 @@ test("temporary password, draft privacy, publish and unpublish, and tab sign-out
   }
   expect(await publicStatus()).toBe(404);
   await page.getByRole("button", { name: "Publish", exact: true }).click();
-  await expect(page.getByRole("main").getByRole("status")).toHaveText("Post published.");
+  await expect(page.getByRole("main").getByRole("status")).toHaveText("Publication requested.");
   expect(await publicStatus()).toBe(200);
   await page.reload();
   await expect(page.getByRole("heading", { name: "Your writing" })).toBeVisible();
   await page.getByRole("button", { name: /Fixture notes/ }).click();
   const title = page.getByLabel("Title", { exact: true });
+  await expect(page.getByText(/Reader update pending/)).toBeVisible();
+  delivery = "error";
+  await page.getByRole("button", { name: "Check delivery" }).click();
+  await expect(page.getByText(/Reader update unconfirmed/)).toBeVisible();
+  delivery = "confirmed";
+  await page.getByRole("button", { name: "Check delivery" }).click();
+  await expect(page.getByText(/Reader checks passed/)).toBeVisible();
   const body = page.getByRole("textbox", { name: "Post in Markdown", exact: true });
   const readPublic = () => page.evaluate(async (url) => (await fetch(url)).json(), `${api}/api/posts/fixture-notes`);
   await expect(page.getByLabel("URL slug")).not.toBeEditable();
@@ -132,12 +141,12 @@ test("temporary password, draft privacy, publish and unpublish, and tab sign-out
   await page.getByRole("button", { name: /Private revision/ }).click();
   await expect(body).toHaveValue("Revised paragraph");
   await page.getByRole("button", { name: "Publish changes" }).click();
-  await expect(page.getByRole("main").getByRole("status")).toHaveText("Changes published.");
+  await expect(page.getByRole("main").getByRole("status")).toHaveText("Publication requested.");
   expect(await readPublic()).toMatchObject({ title: "Private revision", body_markdown: "Revised paragraph" });
   await body.fill("Unsubmitted changes");
   writes.length = 0;
   await page.getByRole("button", { name: "Unpublish" }).click();
-  await expect(page.getByRole("main").getByRole("status")).toHaveText(/Post unpublished/);
+  await expect(page.getByRole("main").getByRole("status")).toHaveText(/Withdrawal requested/);
   expect(await publicStatus()).toBe(404);
   expect(writes).toEqual(["POST /api/author/posts/fixture-post/unpublish"]);
   await page.reload();

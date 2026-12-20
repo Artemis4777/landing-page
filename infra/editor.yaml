@@ -1,0 +1,81 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Dedicated Gen 3 private editor. Configure access control before uploading.
+Parameters:
+  AppName:
+    Type: String
+    AllowedPattern: '[a-z][a-z0-9-]{1,38}[a-z0-9]'
+  FunctionName:
+    Type: String
+    AllowedPattern: '[a-zA-Z0-9_-]{1,64}'
+  EnableInvoke:
+    Type: String
+    Default: 'no'
+    AllowedValues: ['yes', 'no']
+Conditions:
+  Authorized: !Equals [!Ref EnableInvoke, 'yes']
+Resources:
+  ProductionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: amplifygen3.amazonaws.com}
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+                aws:SourceArn: !Sub arn:${AWS::Partition}:amplifygen3:${AWS::Region}:${AWS::AccountId}:app/${AppName}/environment/production
+      Policies: !If
+        - Authorized
+        - - PolicyName: InvokeEditor
+            PolicyDocument:
+              Version: '2012-10-17'
+              Statement:
+                - Effect: Allow
+                  Action: lambda:InvokeFunction
+                  Resource: !Sub arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${FunctionName}
+        - !Ref AWS::NoValue
+  PreviewRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: amplifygen3.amazonaws.com}
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+                aws:SourceArn: !Sub arn:${AWS::Partition}:amplifygen3:${AWS::Region}:${AWS::AccountId}:app/${AppName}/environment/preview
+  Editor:
+    Type: AWS::AmplifyGen3::App
+    Properties:
+      AppName: !Ref AppName
+      Web:
+        BuildConfig:
+          InstallCommand: 'false'
+          BuildCommand: 'false'
+          OutputDirectory: .amplify
+          RootDirectory: '.'
+      ProductionEnvironment:
+        EnvironmentRoleArn: !GetAtt ProductionRole.Arn
+        EnvironmentRolePermissionMode: FULL
+        Web:
+          EnvironmentAliasConfig: {RoutingMode: MANUAL}
+          SkewProtectionConfig: {Status: DISABLED}
+      PreviewEnvironment:
+        EnvironmentRoleArn: !GetAtt PreviewRole.Arn
+        EnvironmentRolePermissionMode: SCOPED
+        Web:
+          EnvironmentAliasConfig: {RoutingMode: MANUAL}
+          SkewProtectionConfig: {Status: DISABLED}
+Outputs:
+  Production:
+    Value: !GetAtt Editor.ProductionEnvironment.EnvironmentArn
+  Preview:
+    Value: !GetAtt Editor.PreviewEnvironment.EnvironmentArn
+  InvokeRole:
+    Value: !GetAtt ProductionRole.Arn
