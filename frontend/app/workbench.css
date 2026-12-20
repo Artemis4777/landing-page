@@ -1,0 +1,126 @@
+.workbench {
+  min-height: 100svh;
+  display: flex;
+  flex-direction: column;
+  padding: 2rem max(6vw, (100% - 62rem) / 2);
+  background: #faf7ee;
+  color: #292c26;
+  font: 1.125rem/1.55 Arial, sans-serif;
+}
+
+.workbench nav {
+  position: relative;
+  display: flex;
+  justify-content: flex-end;
+  gap: 2rem;
+  font-size: 1rem;
+}
+
+.workbench :is(a, summary) {
+  display: block;
+  cursor: pointer;
+  list-style: none;
+  padding-block: .6rem;
+  text-underline-offset: .28em;
+}
+
+.workbench summary::-webkit-details-marker { display: none; }
+
+.workbench :is(a, summary):is(:hover, :focus-visible),
+.workbench details[open] summary {
+  text-decoration: underline;
+}
+
+.workbench nav p {
+  position: absolute;
+  right: 0;
+  font-size: .9rem;
+}
+
+.workbench main {
+  display: grid;
+  grid-template-columns: 1.35fr 1fr;
+  align-items: center;
+  gap: 8%;
+  margin: auto 0;
+  padding-block: 6rem;
+}
+
+.workbench h1 {
+  font: normal clamp(2rem, 5vw, 3.75rem)/1.08 Georgia, serif;
+  letter-spacing: -.045em;
+  margin-bottom: 1.5rem;
+}
+
+.workbench em {
+  display: block;
+  color: #395b4d;
+}
+
+.workbench main p {
+  max-width: 35ch;
+  color: #484b42;
+}
+
+.workbench section {
+  position: relative;
+  transform: rotate(1.4deg);
+  padding: 2.25rem 8% 2rem;
+  background: linear-gradient(120deg, #fff5ce, #f8eab9);
+  box-shadow: 0 2px 3px #47371321, 3px 10px 18px -8px #47371330;
+  font-size: 1rem;
+}
+
+.workbench section::before {
+  content: "";
+  position: absolute;
+  inset: -1rem 34% auto;
+  height: 2rem;
+  background: repeating-linear-gradient(92deg, #ccc2a572 0 2px, #c6ba9775 2px 3px);
+  transform: rotate(-6deg);
+}
+
+.workbench h2 {
+  color: #86432a;
+  font-weight: 600;
+  font-size: .9rem;
+}
+
+.workbench h3 {
+  font: 2rem/1.25 Georgia, serif;
+  letter-spacing: -.03em;
+  margin-top: .35rem;
+}
+
+.workbench svg {
+  width: min(100%, 16rem);
+  margin: 1.25rem auto;
+  color: #395b4d;
+}
+
+.workbench footer {
+  border-top: 1px solid #d9d5c7;
+  padding-top: 1rem;
+  font-size: .9rem;
+  color: #54594f;
+}
+
+.workbench footer a { width: fit-content; }
+.workbench #careers { display: none; max-width: 52ch; }
+.workbench #careers:target { display: block; }
+
+@media (max-width: 48rem) {
+  .workbench { padding-block: 1rem; }
+  .workbench main {
+    width: min(100%, 26rem);
+    margin-inline: auto;
+    grid-template-columns: 100%;
+    gap: 3rem;
+    padding-block: 3.5rem 2.5rem;
+  }
+  .workbench h1 {
+    font-size: min(9.65vw, 2.875rem);
+    margin-bottom: 1rem;
+  }
+  .workbench section { margin-inline: 1%; }
+}
