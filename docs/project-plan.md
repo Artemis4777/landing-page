@@ -9,7 +9,7 @@ Build a personal landing page and blog that makes writing and publishing posts a
 
 ## Current repository state
 
-- [Local static publishing proof](local-static.md) connects the editor to an optional HTML and CSS build. Hosted rendering and delivery remain open.
+- [Local static publishing proof](local-static.md) connects the editor to an optional HTML and CSS build. The public hosting rehearsal uses Amplify Gen 3.
 - Local publication recovery records the intended release with the post transaction and checks it against the served directory. See the [recovery drill](local-static.md#recovery-drill).
 
 - The frontend has a personal landing page, public blog listing, individual post pages, safe Markdown rendering, a local mock sign-in page, and a Markdown author editor with preview and publish controls. Production Cognito sign-in remains.
@@ -49,13 +49,10 @@ Build a personal landing page and blog that makes writing and publishing posts a
 
 ### Rendering and hosting
 
-These are separate choices from having distinct URLs for posts: both a static SPA and a server-rendered app can have `/blog` and `/blog/<slug>` pages.
-
-- **Current recommendation:** hybrid Next.js rendering, with public post pages rendered with their content and metadata, and client-side behavior for the private editor. The precise frontend host remains open.
-- **Valid alternative:** Next.js static export on S3 + CloudFront, with the browser fetching post data from FastAPI. This avoids a Next.js server and can show new posts immediately, but the initial HTML lacks post content, so initial loading, search indexing, link previews, and not-found status handling need more care.
-- **Another option:** generate static post pages and automatically rebuild after publish. This keeps pages CDN-served, but adds a publish-to-build workflow.
-
-The user has not committed to a rendering or frontend hosting choice. Keep application boundaries portable until that decision is made. Upgrade Next.js as needed after choosing the host.
+The public reader uses prebuilt static HTML and CSS. The
+[Amplify Gen 3 rehearsal](amplify-reader.md) covers infrastructure,
+manual promotion and recovery with fakes. Hosted release automation and
+live verification remain open. Private editor hosting is separate.
 
 ## MVP acceptance criteria
 
