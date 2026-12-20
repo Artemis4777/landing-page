@@ -2,16 +2,18 @@
 
 A personal landing page and blog designed to make writing and publishing posts a useful journaling practice.
 
-The project is under development. The frontend now has a personal landing page, public blog pages, and a Markdown author editor with Cognito sign-in and a local-only mock sign-in. The backend has public published-post routes, Cognito-protected post management, and image upload tickets backed by DynamoDB and S3. Live Cognito verification, deployment, and image insertion in the editor remain outstanding.
+[Whole-site architecture and staging checklist](infra/README.md#whole-site-architecture)
+
+Local development supports Markdown editing and mock author sign-in. The AWS target is text-only. Hosted sign-in and delivery still need staging verification.
 
 ## Direction
 
 - Next.js frontend for the public site and private authoring area.
 - FastAPI backend for application behavior and the content API.
-- DynamoDB on-demand for posts and metadata; S3 for images.
+- DynamoDB on-demand for posts and metadata.
 - Direct Lambda invocation from the private editor, with Cognito for private author sign-in.
 - AWS for hosting and managed infrastructure, provisioned with CloudFormation.
-- Markdown as the initial post format; image upload is part of the MVP.
+- Markdown as the initial post format; images are deferred for this rehearsal.
 - Drafts stay private. Posts become public only when explicitly published.
 
 The [public reader rehearsal](docs/amplify-reader.md) targets prebuilt static pages on Amplify Gen 3. A separate [publishing runner](docs/runner.md) pulls hosted release intent. Local publishing remains independent. See the [private editor rehearsal](docs/private-editor.md) for the separate gated app. AWS staging remains pending.
