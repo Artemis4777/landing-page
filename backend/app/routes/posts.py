@@ -1,6 +1,6 @@
+import os
 from datetime import datetime
 from functools import lru_cache
-import os
 from typing import Annotated, Any
 
 import boto3
@@ -24,6 +24,17 @@ def get_posts_table() -> Any:
     return dynamodb.Table(table_name)
 
 
+def _published(table: Any, candidate: dict) -> dict | None:
+    # Secondary indexes can lag an unpublish, edit or deletion.
+    try:
+        item = table.get_item(
+            Key={"PK": f"POST#{candidate['id']}", "SK": "POST"}, ConsistentRead=True
+        ).get("Item")
+    except ClientError as exc:
+        raise HTTPException(503, "Post service is unavailable.") from exc
+    return item if item and item["status"] == "published" else None
+
+
 def _summary(item: dict[str, Any]) -> PublishedPostSummary:
     return PublishedPostSummary(
         id=item["id"],
@@ -41,6 +52,7 @@ def list_published_posts(
 ) -> list[PublishedPostSummary]:
     try:
         response = table.query(
+            ProjectionExpression="id",
             IndexName="PublishedPostsIndex",
             KeyConditionExpression=Key("GSI1PK").eq("PUBLISHED"),
             ScanIndexForward=False,
@@ -50,8 +62,8 @@ def list_published_posts(
         raise HTTPException(status_code=503, detail="Post service is unavailable.") from exc
     return [
         _summary(item)
-        for item in response.get("Items", [])
-        if item.get("status") == "published"
+        for candidate in response.get("Items", [])
+        if (item := _published(table, candidate))
     ]
 
 
@@ -62,6 +74,7 @@ def get_published_post(
 ) -> PublishedPost:
     try:
         response = table.query(
+            ProjectionExpression="id",
             IndexName="SlugIndex",
             KeyConditionExpression=Key("GSI2PK").eq(f"SLUG#{slug}"),
             Limit=1,
@@ -69,8 +82,8 @@ def get_published_post(
     except ClientError as exc:
         raise HTTPException(status_code=503, detail="Post service is unavailable.") from exc
 
-    items = response.get("Items", [])
-    if not items or items[0].get("status") != "published":
-        raise HTTPException(status_code=404, detail="Post not found.")
-    item = items[0]
-    return PublishedPost(**_summary(item).model_dump(), body_markdown=item["body_markdown"])
+    for candidate in response.get("Items", []):
+        item = _published(table, candidate)
+        if item and item["slug"] == slug:
+            return PublishedPost(**_summary(item).model_dump(), body_markdown=item["body_markdown"])
+    raise HTTPException(status_code=404, detail="Post not found.")

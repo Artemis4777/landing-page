@@ -31,3 +31,6 @@ class AuthorPost(BaseModel):
     created_at: datetime
     updated_at: datetime
     published_at: datetime | None = None
+    version: str = "legacy"
+    has_private_changes: bool = False
+    slug_locked: bool = False
