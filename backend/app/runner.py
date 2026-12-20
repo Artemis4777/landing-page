@@ -6,6 +6,7 @@ import re
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import time
 from urllib.parse import urlsplit
 
 import boto3
@@ -192,6 +193,80 @@ def observer(arn, request):
     )
 
 
+def resources():
+    require(
+        not any(
+            os.getenv(k)
+            for k in (
+                "LOCAL_AUTHOR_MODE",
+                "LOCAL_STATIC_SITE",
+                "PRIVATE_EDITOR",
+                "DYNAMODB_ENDPOINT_URL",
+            )
+        ),
+        "Separate runner required",
+    )
+    arn = os.environ["READER_PRODUCTION_ARN"]
+    region = arn.split(":")[3]
+    app = arn.split(":app/")[1].split("/")[0]
+    config = Config(
+        retries={"total_max_attempts": 1}, ignore_configured_endpoint_urls=True
+    )
+    client = boto3.client("amplifygen3", region_name=region, config=config)
+    table = boto3.resource("dynamodb", region_name=region, config=config).Table(
+        os.environ["RELEASE_TABLE"]
+    )
+    reader = Reader(
+        client,
+        app,
+        arn,
+        os.environ["READER_GROUP"],
+        observer(arn, urllib3.PoolManager().request),
+        instance=os.environ["READER_INSTANCE"],
+    )
+    return table, reader
+
+
+MAX_ATTEMPTS = 12
+
+
+def tick(table, reader):
+    # Reserved concurrency serializes ticks. Fence the claim against both
+    # a replacement head and any intervening manual journal write.
+    job = table.get_item(Key=site.HEAD, ConsistentRead=True).get("Item", {})
+    if job.get("state") != "pending":
+        return "idle"
+    exhausted = job.get("attempts", 0) >= MAX_ATTEMPTS
+    values = {":id": job["release_id"], ":old": job["revision"], ":one": 1}
+    if exhausted:
+        update = "SET #s = :error ADD #r :one"
+        values[":error"] = "error"
+    else:
+        update = "SET touched = :now ADD attempts :one, #r :one"
+        values[":now"] = int(time())
+    table.update_item(
+        Key=site.HEAD,
+        ConditionExpression="release_id = :id AND #r = :old AND #s = :pending",
+        UpdateExpression=update,
+        ExpressionAttributeNames={"#s": "state", "#r": "revision"},
+        ExpressionAttributeValues={**values, ":pending": "pending"},
+    )
+    if exhausted:
+        return "exhausted"
+    return run(table, reader, job["release_id"])
+
+
+def handler(event, context):
+    # Scheduled events are wakeups only. Never accept arguments from them.
+    try:
+        result = tick(*resources())
+    except Exception:
+        raise RuntimeError("Delivery unconfirmed. Inspect current release.") from None
+    if result != "idle":
+        print(result)
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--release")
@@ -200,36 +275,7 @@ def main():
     mode.add_argument("--retry-failed", action="store_true")
     args = parser.parse_args()
     try:
-        require(
-            not any(
-                os.getenv(k)
-                for k in (
-                    "LOCAL_AUTHOR_MODE",
-                    "LOCAL_STATIC_SITE",
-                    "PRIVATE_EDITOR",
-                    "DYNAMODB_ENDPOINT_URL",
-                )
-            ),
-            "Separate runner required",
-        )
-        arn = os.environ["READER_PRODUCTION_ARN"]
-        region = arn.split(":")[3]
-        app = arn.split(":app/")[1].split("/")[0]
-        config = Config(
-            retries={"total_max_attempts": 1}, ignore_configured_endpoint_urls=True
-        )
-        client = boto3.client("amplifygen3", region_name=region, config=config)
-        table = boto3.resource("dynamodb", region_name=region, config=config).Table(
-            os.environ["RELEASE_TABLE"]
-        )
-        reader = Reader(
-            client,
-            app,
-            arn,
-            os.environ["READER_GROUP"],
-            observer(arn, urllib3.PoolManager().request),
-            instance=os.environ["READER_INSTANCE"],
-        )
+        table, reader = resources()
         result = run(
             table,
             reader,

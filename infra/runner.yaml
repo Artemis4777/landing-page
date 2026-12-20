@@ -1,6 +1,19 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Description: Dedicated pull runner for one reader and one release table.
 Parameters:
+  RunnerImageUri:
+    Type: String
+    AllowedPattern: '.+@sha256:[a-f0-9]{64}'
+  ScheduleState:
+    Type: String
+    Default: DISABLED
+    AllowedValues: [DISABLED, ENABLED]
+  ReaderInstance: {Type: String, MinLength: 1}
+  ReaderGroup: {Type: String, MinLength: 1}
+  InactiveCanary: {Type: String, MinLength: 1}
+  PreviewCanary: {Type: String, MinLength: 1}
+  LoginOrigin: {Type: String, MinLength: 1}
+  LoginPath: {Type: String, MinLength: 1}
   OperatorRole:
     Type: String
     AllowedPattern: '[a-zA-Z0-9+=,.@_-]{1,64}'
@@ -24,11 +37,17 @@ Resources:
             Principal:
               AWS: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${OperatorRole}
             Action: sts:AssumeRole
+          - Effect: Allow
+            Principal: {Service: lambda.amazonaws.com}
+            Action: sts:AssumeRole
       Policies:
         - PolicyName: PublishReader
           PolicyDocument:
             Version: '2012-10-17'
             Statement:
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt WorkerLogs.Arn
               - Effect: Allow
                 Action: [dynamodb:GetItem, dynamodb:Scan, dynamodb:Query]
                 Resource: !Sub arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${ReleaseTableName}
@@ -63,6 +82,76 @@ Resources:
                 Condition:
                   StringEquals:
                     aws:RequestedRegion: !Ref AWS::Region
+  WorkerLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      RetentionInDays: 14
+  Worker:
+    Type: AWS::Lambda::Function
+    Properties:
+      PackageType: Image
+      Code: {ImageUri: !Ref RunnerImageUri}
+      Role: !GetAtt Runner.Arn
+      LoggingConfig: {LogGroup: !Ref WorkerLogs}
+      MemorySize: 2048
+      Timeout: 900
+      ReservedConcurrentExecutions: 1
+      Environment:
+        Variables:
+          RELEASE_TABLE: !Ref ReleaseTableName
+          READER_PRODUCTION_ARN: !Sub arn:${AWS::Partition}:amplifygen3:${AWS::Region}:${AWS::AccountId}:app/${AppName}/environment/production
+          READER_INSTANCE: !Ref ReaderInstance
+          READER_GROUP: !Ref ReaderGroup
+          INACTIVE_CANARY: !Ref InactiveCanary
+          PREVIEW_CANARY: !Ref PreviewCanary
+          LOGIN_ORIGIN: !Ref LoginOrigin
+          LOGIN_PATH: !Ref LoginPath
+  AsyncPolicy:
+    Type: AWS::Lambda::EventInvokeConfig
+    Properties:
+      FunctionName: !Ref Worker
+      Qualifier: '$LATEST'
+      MaximumRetryAttempts: 0
+      MaximumEventAgeInSeconds: 60
+  Group:
+    Type: AWS::Scheduler::ScheduleGroup
+  InvokeWorker:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: scheduler.amazonaws.com}
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+              ArnEquals:
+                aws:SourceArn: !GetAtt Group.Arn
+      Policies:
+        - PolicyName: WakeWorker
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !GetAtt Worker.Arn
+  Wake:
+    Type: AWS::Scheduler::Schedule
+    DependsOn: AsyncPolicy
+    Properties:
+      GroupName: !Ref Group
+      State: !Ref ScheduleState
+      FlexibleTimeWindow: {Mode: 'OFF'}
+      ScheduleExpression: rate(2 minutes)
+      Target:
+        Arn: !GetAtt Worker.Arn
+        RoleArn: !GetAtt InvokeWorker.Arn
+        Input: '{}'
+        RetryPolicy:
+          MaximumRetryAttempts: 0
+          MaximumEventAgeInSeconds: 60
 Outputs:
   RunnerArn:
     Value: !GetAtt Runner.Arn

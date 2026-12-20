@@ -1,6 +1,7 @@
 """Fresh hosted stacks only. Never copy a working draft into the reader table."""
 
 import os
+from time import time
 from uuid import uuid4
 
 from app.schemas.posts import PublishedPost
@@ -30,6 +31,7 @@ def intent(post_id, post):
         action=action,
         state="pending",
         revision=0,
+        touched=int(time()),
     )
     # An ambiguous external routing write must be reconciled before a new
     # intent can commit. A draft save never touches this barrier.

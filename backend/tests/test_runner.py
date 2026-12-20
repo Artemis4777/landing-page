@@ -119,7 +119,7 @@ def test_hosted_entry_points(blog, monkeypatch, capsys, tmp_path):  # noqa: F811
 
     monkeypatch.setattr(urllib3.PoolManager, "request", request)
 
-    def execute(*args, fail=False):
+    def execute(*args, fail=False, tick=False):
         with monkeypatch.context() as patch:
             patch.delenv("PRIVATE_EDITOR")
             patch.setattr(sys, "argv", ["runner", *args])
@@ -128,6 +128,8 @@ def test_hosted_entry_points(blog, monkeypatch, capsys, tmp_path):  # noqa: F811
                 "client",
                 lambda name, **kwargs: client if name == "amplifygen3" else None,
             )
+            if tick:
+                return runner.handler({"release": "stale", "renew_upload": True}, None)
             if fail:
                 with pytest.raises(SystemExit, match="unconfirmed"):
                     runner.main()
@@ -138,11 +140,21 @@ def test_hosted_entry_points(blog, monkeypatch, capsys, tmp_path):  # noqa: F811
     def status():
         return api.get(PATH + "/release").json()
 
+    discarded = api.post(PATH, json=OLD).json()
+    assert api.delete(url(discarded)).status_code == 204
+    assert execute(tick=True) == "idle"
+    assert not client.method_calls
     draft = api.post(PATH, json=OLD).json()
     assert status() == {"state": "idle"}
     live = api.post(url(draft, "/publish")).json()
     first = status()["release_id"]
     assert status()["state"] == "pending"
+    # No notification. A later tick must still process this head.
+    table.update_item(
+        Key=runner.site.HEAD, UpdateExpression="SET touched = :t",
+        ExpressionAttributeValues={":t": 1},
+    )
+    assert status()["state"] == "stalled"
     before = table.scan()["Items"]
     private = api.put(url(live), json=NEW).json()
     assert before == table.scan()["Items"]
@@ -154,6 +166,7 @@ def test_hosted_entry_points(blog, monkeypatch, capsys, tmp_path):  # noqa: F811
         return result
 
     client.create_deployment.side_effect = building
+    assert execute(tick=True) == "pending"
     with pytest.raises(SystemExit) as pending:
         execute()
     assert pending.value.code == 2 and status()["state"] == "pending"
@@ -161,7 +174,8 @@ def test_hosted_entry_points(blog, monkeypatch, capsys, tmp_path):  # noqa: F811
     client.create_deployment.side_effect = original
     execute("--release", first, "--retry-failed", fail=True)
     history[0]["Status"] = "SUCCEEDED"
-    execute()
+    assert execute(tick=True) == "confirmed"
+    assert execute(tick=True) == "idle"
     assert status()["state"] == "confirmed"
     execute()
     client.update_alias_routing.assert_called_once()
@@ -195,13 +209,16 @@ def test_hosted_entry_points(blog, monkeypatch, capsys, tmp_path):  # noqa: F811
     hidden = api.post(url(private, "/unpublish")).json()
     second = status()["release_id"]
     failures.add("upload")
-    execute(fail=True)
+    with pytest.raises(RuntimeError, match="unconfirmed"):
+        execute(tick=True)
+    assert execute(tick=True) == "idle"
     assert status()["state"] == "error"
     assert b"Old text" in read().data
     failures.clear()
     failures.add("response")
     execute("--release", second, "--renew-upload", fail=True)
     assert read().status == 404
+    assert execute(tick=True) == "idle"
     assert api.post(url(hidden, "/publish")).status_code == 409
     failures.clear()
     failures.add("leak")
@@ -215,11 +232,11 @@ def test_hosted_entry_points(blog, monkeypatch, capsys, tmp_path):  # noqa: F811
     assert read("https://0000000001.invalid/blog/first").status == 302
     assert all(read(direct + s).status == 404 for s in ("", "/", "/index.html"))
     live = api.post(url(hidden, "/publish")).json()
-    execute()
+    assert execute(tick=True) == "confirmed"
     assert b"Secret" in read().data
     assert api.delete(url(live)).status_code == 204
     assert status()["action"] == "delete"
-    execute()
+    assert execute(tick=True) == "confirmed"
     assert read().status == 404
 
     # Withdraw while the previous worker is inspecting a successful deployment.
@@ -235,7 +252,8 @@ def test_hosted_entry_points(blog, monkeypatch, capsys, tmp_path):  # noqa: F811
     client.get_deployment.side_effect = supersede
     assert status()["state"] == "pending", (draft, live, status())
     count = client.update_alias_routing.call_count
-    execute(fail=True)
+    with pytest.raises(RuntimeError):
+        execute(tick=True)
     assert client.update_alias_routing.call_count == count
     assert status()["action"] == "unpublish" and status()["state"] == "pending"
     assert read().status == 404
@@ -250,6 +268,20 @@ def test_hosted_entry_points(blog, monkeypatch, capsys, tmp_path):  # noqa: F811
     assert status()["state"] == "error"
     client.create_deployment.side_effect = original
     execute("--release", current, "--retry-failed")
+    assert read().status == 404
+
+    # A crash after claim spends budget even without a journal update.
+    live = api.post(url(api.get(PATH).json()[0], "/publish")).json()
+    with monkeypatch.context() as crash:
+        crash.setattr(runner, "MAX_ATTEMPTS", 1)
+        crash.setattr(runner, "run", lambda *args: sys.exit(1))
+        with pytest.raises(SystemExit):
+            execute(tick=True)
+        assert execute(tick=True) == "exhausted"
+        assert status()["state"] == "error"
+        assert execute(tick=True) == "idle"
+    assert api.post(url(live, "/unpublish")).status_code == 200
+    assert execute(tick=True) == "confirmed"
     assert read().status == 404
 
     model = botocore.session.get_session().get_service_model("amplifygen3")
