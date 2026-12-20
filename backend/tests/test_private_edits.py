@@ -174,3 +174,58 @@ def test_static_publication(blog, monkeypatch, tmp_path):
     assert api.delete(url(live)).status_code == 204
     assert slug not in output()
     assert b"Secret" not in output()["blog/index.html"]
+
+
+def test_recover_committed_switch_and_reject_stale_jobs(blog, monkeypatch, tmp_path):
+    from fastapi import HTTPException
+    from app import static_site as site
+
+    api, table = blog
+    monkeypatch.setenv("LOCAL_AUTHOR_MODE", "true")
+    monkeypatch.setenv("DYNAMODB_ENDPOINT_URL", "http://127.0.0.1:8001")
+    monkeypatch.setenv("LOCAL_STATIC_SITE", "true")
+    monkeypatch.setattr(site, "ROOT", tmp_path)
+
+    def render(posts, directory):
+        (directory / "titles").write_text(",".join(post["title"] for post in posts))
+
+    monkeypatch.setattr(site, "_render", render)
+    titles = tmp_path / "current" / "titles"
+    draft = api.post(PATH, json=OLD).json()
+    live = api.post(url(draft, "/publish")).json()
+    first = site.publication_status(table)["release_id"]
+
+    def interrupt(post, action, expected):
+        # Block the final rename after a successful transaction.
+        pending = tmp_path / "pending"
+        pending.mkdir()
+        result = api.post(url(post, "/" + action), json=NEW)
+        assert result.status_code == 503
+        pending.rmdir()
+        job = site.publication_status(table)
+        assert job["state"] == "pending" and job["action"] == action
+        assert titles.read_text() == expected
+        assert api.get(PATH).status_code == api.get(PUBLIC).status_code == 503
+        assert api.put(url(post), json=OLD).status_code == 503
+        assert titles.read_text() == expected
+        # Fresh CLI invocation uses only the persisted row and filesystem.
+        monkeypatch.setattr("app.routes.posts.get_posts_table", lambda: table)
+        monkeypatch.setattr("sys.argv", ["static_site", "--retry", job["release_id"]])
+        site.main()
+        inode = titles.stat().st_ino
+        site.main()
+        assert titles.stat().st_ino == inode
+        assert site.publication_status(table)["state"] == "active"
+        assert api.post(url(post, "/" + action), json=NEW).status_code == 409
+        return job["release_id"]
+
+    second = interrupt(live, "publish", OLD["title"])
+    assert titles.read_text() == NEW["title"]
+    with site.site_lock(), pytest.raises(HTTPException, match="Superseded"):
+        site.activate(table, first)
+    assert titles.read_text() == NEW["title"]
+    interrupt(api.get(PATH).json()[0], "unpublish", NEW["title"])
+    with site.site_lock(), pytest.raises(HTTPException, match="Superseded"):
+        site.activate(table, second)
+    assert titles.read_text() == ""
+    assert api.get(PUBLIC + "/first").status_code == 404

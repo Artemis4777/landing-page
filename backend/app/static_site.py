@@ -1,4 +1,4 @@
-"""Opt-in single-process local publisher. Serve only the current symlink."""
+"""Opt-in single-host local publisher. Serve only the current symlink."""
 
 import json
 import os
@@ -7,7 +7,6 @@ from contextlib import contextmanager
 from pathlib import Path
 from shutil import rmtree
 from tempfile import mkdtemp
-from threading import Lock
 from typing import Any
 
 from boto3.dynamodb.conditions import Attr
@@ -18,7 +17,7 @@ from app.schemas.posts import PublishedPost
 
 BACKEND = Path(__file__).resolve().parents[1]
 ROOT = BACKEND / ".local-site"
-_lock = Lock()
+HEAD = {"PK": "SITE", "SK": "PUBLICATION"}
 
 
 def _snapshot(table: Any, post_id: str, replacement: dict | None) -> list[dict]:
@@ -53,45 +52,94 @@ def _render(posts: list[dict], directory: Path) -> None:
 
 
 @contextmanager
-def stage_publication(table: Any, post_id: str, replacement: dict | None):
-    if os.getenv("LOCAL_STATIC_SITE") != "true":
-        yield
-        return
+def site_lock():
     if not local_author_mode_enabled():
         raise HTTPException(503, "Static publishing requires local author mode.")
+    import fcntl
 
-    with _lock:
-        current = ROOT / "current"
-        pending = ROOT / "pending"
-        directory = None
-        try:
-            try:
-                ROOT.mkdir(exist_ok=True)
-                directory = Path(mkdtemp(dir=ROOT))
-                _render(_snapshot(table, post_id, replacement), directory)
-                pending.unlink(missing_ok=True)
-                pending.symlink_to(directory.name)
-                if current.exists() and not current.is_symlink():
-                    raise OSError("Expected a symlink")
-            except Exception as exc:
-                raise HTTPException(503, "Static build failed. Nothing changed. Try again.") from exc
+    ROOT.mkdir(exist_ok=True)
+    with (ROOT / "lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
 
-            yield  # The conditional database transaction must succeed first.
-            try:
-                pending.replace(current)
-            except OSError as exc:
-                raise HTTPException(503, "Database saved but site switch failed. Rebuild locally.") from exc
-        finally:
-            if directory and pending.is_symlink():
-                pending.unlink()
-            if directory and current.resolve() != directory:
-                rmtree(directory, ignore_errors=True)
+
+def publication_status(table: Any) -> dict:
+    job = table.get_item(Key=HEAD, ConsistentRead=True).get("Item", {})
+    intended = job.get("release_id")
+    current = ROOT / "current"
+    active = str(current.readlink()) if current.is_symlink() and current.is_dir() else None
+    state = "active" if intended == active else "pending"
+    return {**job, "active": active, "state": state if intended else "untracked"}
+
+
+def activate(table: Any, release_id: str) -> None:
+    # Caller holds the filesystem lock through this check and rename.
+    status = publication_status(table)
+    if status.get("release_id") != release_id:
+        raise HTTPException(409, "Superseded release.")
+    if status["state"] == "active":
+        return
+    if not (ROOT / release_id).is_dir():
+        raise HTTPException(503, "Missing release. Rebuild from the committed posts.")
+    pending = ROOT / "pending"
+    pending.unlink(missing_ok=True)
+    pending.symlink_to(release_id)
+    pending.replace(ROOT / "current")
+
+
+@contextmanager
+def stage_publication(table: Any, post_id: str, replacement: dict | None):
+    if os.getenv("LOCAL_STATIC_SITE") != "true":
+        yield []
+        return
+    previous = publication_status(table).get("release_id")
+    guard = {"ConditionExpression": "attribute_not_exists(PK)"}
+    if previous:
+        guard = {
+            "ConditionExpression": "release_id = :previous",
+            "ExpressionAttributeValues": {":previous": previous},
+        }
+    directory = Path(mkdtemp(prefix="release-", dir=ROOT))
+    try:
+        _render(_snapshot(table, post_id, replacement), directory)
+    except Exception as exc:
+        rmtree(directory, ignore_errors=True)
+        raise HTTPException(503, "Static build failed. Nothing changed. Try again.") from exc
+
+    # Keep complete candidates even on ambiguous transaction failures.
+    action = "rebuild"
+    if post_id:
+        action = "delete" if replacement is None else (
+            "publish" if replacement["status"] == "published" else "unpublish"
+        )
+    job = {**HEAD, "release_id": directory.name, "post_id": post_id, "action": action}
+    yield [{"Put": {"TableName": table.name, "Item": job, **guard}}]
+    try:
+        activate(table, directory.name)
+    except Exception as exc:
+        raise HTTPException(503, f"Saved. Site switch unconfirmed. Check release {directory.name} before retrying.") from exc
+
+
+def main():
+    import argparse
+    from app.routes.posts import get_posts_table
+
+    parser = argparse.ArgumentParser()
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--status", action="store_true")
+    mode.add_argument("--retry")
+    args = parser.parse_args()
+    if os.getenv("LOCAL_STATIC_SITE") != "true" or not local_author_mode_enabled():
+        raise SystemExit("Enable local author mode and LOCAL_STATIC_SITE first.")
+    with site_lock():
+        table = get_posts_table()
+        if args.retry:
+            activate(table, args.retry)
+        elif not args.status:
+            with stage_publication(table, "", None) as writes:
+                table.meta.client.transact_write_items(TransactItems=writes)
+        print(json.dumps(publication_status(table)))
 
 
 if __name__ == "__main__":
-    from app.routes.posts import get_posts_table
-
-    if os.getenv("LOCAL_STATIC_SITE") != "true" or not local_author_mode_enabled():
-        raise SystemExit("Enable local author mode and LOCAL_STATIC_SITE first.")
-    with stage_publication(get_posts_table(), "", None):
-        pass
+    main()

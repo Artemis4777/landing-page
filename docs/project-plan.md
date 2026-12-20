@@ -10,6 +10,7 @@ Build a personal landing page and blog that makes writing and publishing posts a
 ## Current repository state
 
 - [Local static publishing proof](local-static.md) connects the editor to an optional HTML and CSS build. Hosted rendering and delivery remain open.
+- Local publication recovery records the intended release with the post transaction and checks it against the served directory. See the [recovery drill](local-static.md#recovery-drill).
 
 - The frontend has a personal landing page, public blog listing, individual post pages, safe Markdown rendering, a local mock sign-in page, and a Markdown author editor with preview and publish controls. Production Cognito sign-in remains.
 - The backend is a FastAPI application with public published-post reads, Cognito-protected author post routes, Pydantic response schemas, and a Mangum Lambda handler.
