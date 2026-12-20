@@ -1,6 +1,7 @@
 """One invocation drains the current intent. No event supplies content or URLs."""
 
 import argparse
+import json
 import os
 import re
 from dataclasses import replace
@@ -230,41 +231,78 @@ def resources():
 MAX_ATTEMPTS = 12
 
 
-def tick(table, reader):
-    # Reserved concurrency serializes ticks. Fence the claim against both
-    # a replacement head and any intervening manual journal write.
+def wake(record):
+    if record["eventSource"] == "aws:sqs":
+        message = json.loads(record["body"])
+        return message["release"], message["step"]
+    change = record["dynamodb"]
+    image = change.get("NewImage", {})
+    if (
+        change["Keys"] == {"PK": {"S": "SITE"}, "SK": {"S": "PUBLICATION"}}
+        and image.get("revision") == {"N": "0"}
+        and image.get("state") == {"S": "pending"}
+    ):
+        return image["release_id"]["S"], 0
+    return None
+
+
+def deliver(table, reader, release, step):
     job = table.get_item(Key=site.HEAD, ConsistentRead=True).get("Item", {})
-    if job.get("state") != "pending":
+    if (
+        job.get("state") != "pending"
+        or job["release_id"] != release
+        or job.get("next_step", 0) != step
+    ):
         return "idle"
-    exhausted = job.get("attempts", 0) >= MAX_ATTEMPTS
-    values = {":id": job["release_id"], ":old": job["revision"], ":one": 1}
-    if exhausted:
-        update = "SET #s = :error ADD #r :one"
+
+    # Spend budget before work. A crash leaves the same step retryable.
+    attempt = job.get("attempts", 0) + 1
+    if attempt <= MAX_ATTEMPTS:
+        table.update_item(
+            Key=site.HEAD,
+            ConditionExpression="release_id = :id AND #r = :old AND #s = :pending",
+            UpdateExpression="SET touched = :now ADD attempts :one, #r :one",
+            ExpressionAttributeNames={"#s": "state", "#r": "revision"},
+            ExpressionAttributeValues={
+                ":id": release, ":old": job["revision"], ":pending": "pending",
+                ":one": 1, ":now": int(time()),
+            },
+        )
+        result = run(table, reader, release)
+        if result != "pending":
+            return result
+
+    values = {":id": release, ":pending": "pending", ":attempt": min(attempt, MAX_ATTEMPTS)}
+    if attempt >= MAX_ATTEMPTS:
+        update = "SET #s = :error"
         values[":error"] = "error"
+        result = "exhausted"
     else:
-        update = "SET touched = :now ADD attempts :one, #r :one"
-        values[":now"] = int(time())
+        # Serialize both mappings with reserved concurrency one. A failed
+        # send/checkpoint raises so the source retries this same step.
+        boto3.client("sqs", config=Config(retries={"total_max_attempts": 1})).send_message(
+            QueueUrl=os.environ["CHECK_QUEUE"],
+            MessageBody=json.dumps({"release": release, "step": step + 1}),
+        )
+        update = "SET next_step = :next"
+        values[":next"] = step + 1
     table.update_item(
         Key=site.HEAD,
-        ConditionExpression="release_id = :id AND #r = :old AND #s = :pending",
+        ConditionExpression="release_id = :id AND attempts = :attempt AND #s = :pending",
         UpdateExpression=update,
-        ExpressionAttributeNames={"#s": "state", "#r": "revision"},
-        ExpressionAttributeValues={**values, ":pending": "pending"},
+        ExpressionAttributeNames={"#s": "state"},
+        ExpressionAttributeValues=values,
     )
-    if exhausted:
-        return "exhausted"
-    return run(table, reader, job["release_id"])
+    return result
 
 
 def handler(event, context):
-    # Scheduled events are wakeups only. Never accept arguments from them.
     try:
-        result = tick(*resources())
+        record, = event["Records"]  # Both mappings use batch size one.
+        signal = wake(record)
+        return deliver(*resources(), *signal) if signal else "idle"
     except Exception:
         raise RuntimeError("Delivery unconfirmed. Inspect current release.") from None
-    if result != "idle":
-        print(result)
-    return result
 
 
 def main():

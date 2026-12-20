@@ -1,4 +1,7 @@
 import io
+import json
+from pathlib import Path
+from unittest.mock import Mock
 import sys
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -119,17 +122,29 @@ def test_hosted_entry_points(blog, monkeypatch, capsys, tmp_path):  # noqa: F811
 
     monkeypatch.setattr(urllib3.PoolManager, "request", request)
 
-    def execute(*args, fail=False, tick=False):
+    queue = Mock()
+    monkeypatch.setenv("CHECK_QUEUE", "fake")
+
+    def stream(release, revision=0):
+        return {"eventSource": "aws:dynamodb", "dynamodb": {
+            "Keys": {"PK": {"S": "SITE"}, "SK": {"S": "PUBLICATION"}},
+            "NewImage": {"release_id": {"S": release}, "revision": {"N": str(revision)},
+                         "state": {"S": "pending"}},
+        }}
+
+    def execute(*args, fail=False, automatic=False, record=None):
+        if automatic and not record:
+            record = stream(status().get("release_id", "absent"))
         with monkeypatch.context() as patch:
             patch.delenv("PRIVATE_EDITOR")
             patch.setattr(sys, "argv", ["runner", *args])
             patch.setattr(
                 boto3,
                 "client",
-                lambda name, **kwargs: client if name == "amplifygen3" else None,
+                lambda name, **kwargs: client if name == "amplifygen3" else queue,
             )
-            if tick:
-                return runner.handler({"release": "stale", "renew_upload": True}, None)
+            if automatic:
+                return runner.handler({"Records": [record]}, None)
             if fail:
                 with pytest.raises(SystemExit, match="unconfirmed"):
                     runner.main()
@@ -140,16 +155,34 @@ def test_hosted_entry_points(blog, monkeypatch, capsys, tmp_path):  # noqa: F811
     def status():
         return api.get(PATH + "/release").json()
 
+    template = (Path(__file__).parents[2] / "infra/runner.yaml").read_text()
+    assert "AWS::Scheduler" not in template
+    pattern = json.loads("{" + template.split("Pattern: '{")[1].split("'")[0])
+
+    def matches(rule, event):
+        if isinstance(rule, list):
+            return event in rule
+        return all(k in event and matches(v, event[k]) for k, v in rule.items())
+
+    def actual_event():
+        from boto3.dynamodb.types import TypeSerializer
+
+        head = table.get_item(Key=runner.site.HEAD)["Item"]
+        event = stream(head["release_id"])
+        event["dynamodb"]["NewImage"] = TypeSerializer().serialize(head)["M"]
+        return event
+
     discarded = api.post(PATH, json=OLD).json()
     assert api.delete(url(discarded)).status_code == 204
-    assert execute(tick=True) == "idle"
+    assert not table.scan()["Items"]
     assert not client.method_calls
     draft = api.post(PATH, json=OLD).json()
     assert status() == {"state": "idle"}
     live = api.post(url(draft, "/publish")).json()
+    assert matches(pattern, actual_event())
     first = status()["release_id"]
     assert status()["state"] == "pending"
-    # No notification. A later tick must still process this head.
+    # A delayed stream record can still process a stalled head.
     table.update_item(
         Key=runner.site.HEAD, UpdateExpression="SET touched = :t",
         ExpressionAttributeValues={":t": 1},
@@ -166,7 +199,17 @@ def test_hosted_entry_points(blog, monkeypatch, capsys, tmp_path):  # noqa: F811
         return result
 
     client.create_deployment.side_effect = building
-    assert execute(tick=True) == "pending"
+    assert execute(automatic=True, record=stream(first, 1)) == "idle"
+    assert not client.method_calls
+    queue.send_message.side_effect = TimeoutError
+    with pytest.raises(RuntimeError, match="unconfirmed"):
+        execute(automatic=True)
+    assert not matches(pattern, actual_event())
+    queue.send_message.side_effect = None
+    assert execute(automatic=True) == "pending"
+    assert execute(automatic=True) == "idle"
+    follow = {"eventSource": "aws:sqs", "body": queue.send_message.call_args.kwargs["MessageBody"]}
+    client.create_deployment.assert_called_once()
     with pytest.raises(SystemExit) as pending:
         execute()
     assert pending.value.code == 2 and status()["state"] == "pending"
@@ -174,8 +217,10 @@ def test_hosted_entry_points(blog, monkeypatch, capsys, tmp_path):  # noqa: F811
     client.create_deployment.side_effect = original
     execute("--release", first, "--retry-failed", fail=True)
     history[0]["Status"] = "SUCCEEDED"
-    assert execute(tick=True) == "confirmed"
-    assert execute(tick=True) == "idle"
+    assert execute(automatic=True, record=follow) == "confirmed"
+    assert execute(automatic=True, record=follow) == "idle"
+    assert queue.send_message.call_count == 2
+    assert execute(automatic=True) == "idle"
     assert status()["state"] == "confirmed"
     execute()
     client.update_alias_routing.assert_called_once()
@@ -207,18 +252,21 @@ def test_hosted_entry_points(blog, monkeypatch, capsys, tmp_path):  # noqa: F811
                 thread.join()
 
     hidden = api.post(url(private, "/unpublish")).json()
+    assert matches(pattern, actual_event())
     second = status()["release_id"]
+    assert execute(automatic=True, record=follow) == "idle"
+    assert execute(automatic=True, record=stream(first)) == "idle"
     failures.add("upload")
     with pytest.raises(RuntimeError, match="unconfirmed"):
-        execute(tick=True)
-    assert execute(tick=True) == "idle"
+        execute(automatic=True)
+    assert execute(automatic=True) == "idle"
     assert status()["state"] == "error"
     assert b"Old text" in read().data
     failures.clear()
     failures.add("response")
     execute("--release", second, "--renew-upload", fail=True)
     assert read().status == 404
-    assert execute(tick=True) == "idle"
+    assert execute(automatic=True) == "idle"
     assert api.post(url(hidden, "/publish")).status_code == 409
     failures.clear()
     failures.add("leak")
@@ -232,11 +280,12 @@ def test_hosted_entry_points(blog, monkeypatch, capsys, tmp_path):  # noqa: F811
     assert read("https://0000000001.invalid/blog/first").status == 302
     assert all(read(direct + s).status == 404 for s in ("", "/", "/index.html"))
     live = api.post(url(hidden, "/publish")).json()
-    assert execute(tick=True) == "confirmed"
+    assert execute(automatic=True) == "confirmed"
     assert b"Secret" in read().data
     assert api.delete(url(live)).status_code == 204
+    assert matches(pattern, actual_event())
     assert status()["action"] == "delete"
-    assert execute(tick=True) == "confirmed"
+    assert execute(automatic=True) == "confirmed"
     assert read().status == 404
 
     # Withdraw while the previous worker is inspecting a successful deployment.
@@ -253,7 +302,7 @@ def test_hosted_entry_points(blog, monkeypatch, capsys, tmp_path):  # noqa: F811
     assert status()["state"] == "pending", (draft, live, status())
     count = client.update_alias_routing.call_count
     with pytest.raises(RuntimeError):
-        execute(tick=True)
+        execute(automatic=True)
     assert client.update_alias_routing.call_count == count
     assert status()["action"] == "unpublish" and status()["state"] == "pending"
     assert read().status == 404
@@ -276,12 +325,12 @@ def test_hosted_entry_points(blog, monkeypatch, capsys, tmp_path):  # noqa: F811
         crash.setattr(runner, "MAX_ATTEMPTS", 1)
         crash.setattr(runner, "run", lambda *args: sys.exit(1))
         with pytest.raises(SystemExit):
-            execute(tick=True)
-        assert execute(tick=True) == "exhausted"
+            execute(automatic=True)
+        assert execute(automatic=True) == "exhausted"
         assert status()["state"] == "error"
-        assert execute(tick=True) == "idle"
+        assert execute(automatic=True) == "idle"
     assert api.post(url(live, "/unpublish")).status_code == 200
-    assert execute(tick=True) == "confirmed"
+    assert execute(automatic=True) == "confirmed"
     assert read().status == 404
 
     model = botocore.session.get_session().get_service_model("amplifygen3")

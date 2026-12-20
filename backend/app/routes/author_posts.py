@@ -220,7 +220,7 @@ def release_status(table: PostsTable, _author: AuthorIdentity):
     ).get("Item")
     if not item:
         return {"state": "idle"}
-    # A missing schedule or repeated startup failure cannot write its own status.
+    # A missing stream event or repeated startup failure cannot write its own status.
     if item["state"] == "pending" and int(datetime.now(UTC).timestamp()) - item.get("touched", 0) > 1200:
         item["state"] = "stalled"
     return {k: item[k] for k in ("release_id", "action", "state")}

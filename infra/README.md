@@ -16,4 +16,4 @@ resources. Applying this revision to an existing stack could remove them.
 - `reader.yaml` is the independent [static reader](../docs/amplify-reader.md).
 - After backend and reader bootstrap, `runner.yaml` scopes an operator-assumed
   role to the new release table and reader. Follow the [runner setup and
-  recovery steps](../docs/runner.md). Enable the private schedule only after the staging checks.
+  recovery steps](../docs/runner.md). Enable both private event mappings only after the staging checks.

@@ -1,43 +1,55 @@
 # Publishing the static reader
 
-On a fresh stack with scheduling enabled, use Publish, Unpublish or delete
+On a fresh stack with delivery enabled, use Publish, Unpublish or delete
 a published post, then use **Check delivery** on the phone. The editor can
 close immediately after commit. AWS behavior has not been verified. All
 staging steps require separate approval and synthetic content.
 
 ## Automatic delivery
 
-[EventBridge Scheduler](https://docs.aws.amazon.com/lambda/latest/dg/with-eventbridge-scheduler.html)
-invokes a private image Lambda asynchronously every two minutes. Allow for
-minute-level precision, cold starts, previous work and propagation. Budget
-for about 21,600 checks per 30 days, including idle invokes, strong reads,
-logs and image storage. No provisioned compute or public endpoint.
-[Scheduler trust](https://docs.aws.amazon.com/scheduler/latest/UserGuide/cross-service-confused-deputy-prevention.html)
-is bound to the account and dedicated group. Its role can invoke only this
-function. Restrict PassRole, schedule creation and image changes to deployers.
+The release table emits NEW_IMAGE [stream records](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Streams.html).
+Every publication transaction replaces SITE/PUBLICATION with a random
+release ID, pending state and numeric revision zero. The [Lambda filter](https://docs.aws.amazon.com/lambda/latest/dg/with-ddb-filtering.html)
+matches both keys and those two attributes inside dynamodb. Numbers are
+encoded as strings. Both initial inserts and replacements qualify. Draft
+actions produce no release writes. Claiming work increments revision before
+any journal changes, so progress cannot wake delivery. Keep this invariant.
+Only the release table's [stream read permissions](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/iam-policy-example-lamda-process-dynamodb-streams.html)
+are added for that source. Protect stream access like release data.
 
-The worker ignores event data and strongly reads only the current head
-before deciding to work. Only pending qualifies. There is no stream,
-subscription or editor-side send to lose, and no journal write can wake the
-worker. A missed tick leaves durable work for the next one. A duplicate
-can poll a pending deployment again. [Reserved concurrency](https://docs.aws.amazon.com/lambda/latest/dg/configuration-concurrency.html)
-of one serializes ticks. Verify at least 101 unreserved units before setup.
-[Scheduler retries](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-scheduler-schedule-retrypolicy.html)
-and [Lambda function-error retries](https://docs.aws.amazon.com/lambda/latest/dg/invocation-async-error-handling.html)
-are zero, both event ages 60 seconds. Throttling, drops and duplicate
-delivery remain possible.
+[Stream mappings](https://docs.aws.amazon.com/lambda/latest/dg/with-ddb.html)
+deliver at least once. TRIM_HORIZON includes retained records during
+initialization. Allow for propagation. Batch size one, five function retries
+and a 24-hour maximum age bound replay. Throttling can delay newer records.
+The stream expires after 24 hours. Check the durable head after outages,
+mapping changes or discarded records. Re-enabling may require manual recovery.
 
-Each attempt conditionally spends one of twelve slots before rendering,
-including crashes. Allow up to 900 seconds per invocation, including the
-60-second render and sequential edge checks. Queued or running deployments
-return pending for another tick. An interrupted invocation resumes from
-the journal. Errors stop automatic work. The tick after twelve unfinished
-attempts records error without clearing any routing barrier. After 20
-minutes without a claim the status API reports stalled for pending work.
-Check delivery shows unconfirmed for either case. Stalled is observational,
-so a restored schedule can still resume. Inspect Scheduler drops, Lambda
-errors, throttles, async age and duration, and the current head. Never
-change the release ID or reset the attempt counter to force a retry.
+Only a queued or building deployment needs another check. The worker sends
+the release ID and next step to a private standard queue with a 90-second
+delay, then checkpoints the step. Both mappings share one reserved execution
+slot and one-record batches. Verify at least 101 unreserved concurrency units.
+Each invocation checks the current ID, pending state and expected step.
+Duplicate sends can occur after a crash. A failed send or checkpoint fails
+the source invocation for redelivery. A replay can poll the same deployment
+but cannot repeat a journaled promotion. Keep one writer. Never increase
+concurrency without redesigning this handoff.
+
+[Queue visibility](https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-configure.html)
+is 90 minutes, six times the 900-second function timeout. Allow for slow
+redelivery. Messages expire after one day and move to FailedChecks after
+four unsuccessful receives. Inspect failures there within 14 days.
+Each claim spends one of twelve release attempts even on crash. Errors
+stop automatic work. A final pending result becomes error. After 20 minutes
+without a claim the editor status reports stalled for pending work, including
+lost events or exhausted source retries. Check delivery shows unconfirmed.
+A late retry can still resume. Inspect iterator age, throttles, function
+errors and queue depth before intervening. Never reset counters or barriers.
+
+There are no scheduled reads or idle worker invocations. Lambda polls both
+sources. [DynamoDB pricing](https://aws.amazon.com/dynamodb/pricing/on-demand/)
+exempts Lambda trigger GetRecords calls. [SQS requests](https://aws.amazon.com/sqs/pricing/)
+include empty receives even at idle. Budget for these plus active Lambda
+duration, reads and writes, images and logs. Check regional rates and usage.
 
 ## Local image check
 
@@ -89,7 +101,7 @@ promotion, native rollback and out-of-band gate changes.
 2. Publish the checked image to RunnerImageRepositoryUri from ecr.yaml
    in the same region. Verify Lambda image retrieval permission and retain
    the digest. Supply RunnerImageUri with that repository URI and @sha256
-   digest. Leave ScheduleState DISABLED. Supply runner.yaml with the backend ReleaseTableName, reader AppName,
+   digest. Leave DeliveryEnabled false. Pass the backend ReleaseStreamArn output. Supply runner.yaml with the backend ReleaseTableName, reader AppName,
    discovered production ENVIRONMENT alias name and a dedicated same-account
    OperatorRole name. Inspect effective IAM with the approved staging identity.
    Check denial on PostsTable, release POST/PATH writes, other aliases,
@@ -109,9 +121,9 @@ promotion, native rollback and out-of-band gate changes.
    Anonymous probes follow no redirects and accept only empty 302/303/307
    challenges to that destination. If the real provider differs, stop for
    review. No generic error or blanket redirect counts as proof.
-4. After verifying the gates, role and image, enable ScheduleState through
+4. After verifying the gates, role and image, set DeliveryEnabled to true through
    CloudFormation. Observe delivery from the phone without CLI intervention.
-   For manual recovery first disable scheduling, wait for queued and active
+   For manual recovery first disable both mappings, wait for both mappings to stop and active
    invocations to drain and verify no other writer. From backend run `python -m app.runner --release "$ID"` with the current
    editor ID. Omitting --release processes the latest head. The worker
    rebuilds from public rows only, checks the ZIP digest, uses
@@ -157,8 +169,9 @@ inactive URL challenges anonymously, including prior generated domains.
 Repeat with warm caches, multiple networks, conditional requests and old
 cookies. Stop the editor and verify the reader independently. Exercise lost
 responses, denied upload, restart, duplicate and competing workers and a
-withdrawal mid-render. Disable the schedule through a publish, check stalled,
-restore it and verify catch-up. Verify no deployment on idle ticks, draft
+withdrawal mid-render. Disable both mappings through a publish, check stalled,
+restore them and verify catch-up. Test send denial and duplicate checks.
+Verify manual recovery after retention expires. Verify no invocation on idle, draft
 changes or journal updates. Test exhaustion and inspect redacted logs.
 Measure worst-case history and path probes against the 15-minute limit.
 Stop adoption if a single pass cannot finish with margin. Record propagation time and any exposure. Probe cost

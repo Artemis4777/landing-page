@@ -51,7 +51,7 @@ Build a personal landing page and blog that makes writing and publishing posts a
 
 The public reader uses prebuilt static HTML and CSS. The
 [Amplify Gen 3 rehearsal](amplify-reader.md) covers infrastructure,
-manual promotion and recovery with fakes. The [separate runner](runner.md) pulls durable release intent and journals promotion. A private scheduled Lambda checks pending work every two minutes when enabled. Operator recovery remains available. Live verification remains open. Private editor hosting is separate.
+manual promotion and recovery with fakes. The [separate runner](runner.md) pulls durable release intent and journals promotion. A filtered DynamoDB stream wakes a private Lambda with delayed SQS checks for pending deployments. Operator recovery remains available. Live verification remains open. Private editor hosting is separate.
 
 ## MVP acceptance criteria
 
