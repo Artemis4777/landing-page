@@ -3,15 +3,16 @@ from unittest.mock import Mock
 from zipfile import ZipFile
 
 import pytest
-from app import static_site as site
-from app.amplify_reader import Pending, Reader
-from app.reader_edges import EdgeChecks
 from test_private_edits import (
     OLD,
     PATH,
     blog,  # noqa: F401
     url,
 )
+
+from app import static_site as site
+from app.amplify_reader import Pending, Reader
+from app.reader_edges import EdgeChecks
 
 ARN = "arn:aws:amplifygen3:us-east-1:000000000000:app/reader/environment/production"
 
@@ -25,50 +26,7 @@ def test_publish_recover_and_withdraw(blog, monkeypatch, tmp_path):  # noqa: F81
     monkeypatch.setenv("LOCAL_STATIC_SITE", "true")
     monkeypatch.setattr(site, "ROOT", tmp_path)
 
-    client, observer = Mock(), Mock()
-    client.meta.config.retries = {"total_max_attempts": 1}
-    client.get_app.return_value = {"AppName": "reader"}
-    client.get_identity_provider_config.return_value = {
-        "AppName": "reader",
-        "Status": "ACTIVE",
-        "IdentityProviderConfig": {"IamIdentityCenter": {"GroupId": "team"}},
-    }
-    web = {
-        "EnvironmentAliasConfig": {"RoutingMode": "MANUAL"},
-        "SkewProtectionConfig": {"Status": "DISABLED"},
-    }
-
-    def environment(EnvironmentName, **kwargs):
-        return dict(
-            kwargs,
-            EnvironmentName=EnvironmentName,
-            Type=EnvironmentName.upper(),
-            EnvironmentArn=ARN.replace("production", EnvironmentName),
-            EnvironmentRolePermissionMode="SCOPED",
-            Web=web,
-        )
-
-    client.get_environment.side_effect = environment
-    scopes = {"production": "NON_ACTIVE_DEPLOYMENTS", "preview": "ALL_DEPLOYMENTS"}
-
-    def gate(**target):
-        return dict(
-            target,
-            ProviderType="IAM_IDENTITY_CENTER",
-            Status="ENABLED",
-            Scope=scopes[target["EnvironmentName"]],
-        )
-
-    client.get_access_control.side_effect = gate
-    alias = {
-        "AliasName": "production",
-        "AliasArn": ARN + "/alias/production",
-        "Type": "ENVIRONMENT",
-    }
-    client.list_aliases.return_value = {"Aliases": [alias]}
-    client.get_alias.return_value = alias
-    observer.custom_origins = ()
-    client.list_domain_associations_for_app.return_value = {"DomainAssociations": []}
+    client, observer, web, scopes, alias = provider()
     archives = []
 
     def ticket(ZipUpload):
@@ -216,3 +174,51 @@ def test_current_and_historical_urls(tmp_path):
     assert not serving()
     stale.remove(old)
     assert serving()
+
+
+def provider():
+    client, observer = Mock(), Mock()
+    client.meta.config.retries = {"total_max_attempts": 1}
+    client.get_app.return_value = {"AppName": "reader"}
+    client.get_identity_provider_config.return_value = {
+        "AppName": "reader",
+        "Status": "ACTIVE",
+        "IdentityProviderConfig": {"IamIdentityCenter": {"GroupId": "team"}},
+    }
+    web = {
+        "EnvironmentAliasConfig": {"RoutingMode": "MANUAL"},
+        "SkewProtectionConfig": {"Status": "DISABLED"},
+    }
+
+    def environment(EnvironmentName, **kwargs):
+        return dict(
+            kwargs,
+            EnvironmentName=EnvironmentName,
+            Type=EnvironmentName.upper(),
+            EnvironmentArn=ARN.replace("production", EnvironmentName),
+            EnvironmentRolePermissionMode="SCOPED",
+            Web=web,
+        )
+
+    client.get_environment.side_effect = environment
+    scopes = {"production": "NON_ACTIVE_DEPLOYMENTS", "preview": "ALL_DEPLOYMENTS"}
+
+    def gate(**target):
+        return dict(
+            target,
+            ProviderType="IAM_IDENTITY_CENTER",
+            Status="ENABLED",
+            Scope=scopes[target["EnvironmentName"]],
+        )
+
+    client.get_access_control.side_effect = gate
+    alias = {
+        "AliasName": "production",
+        "AliasArn": ARN + "/alias/production",
+        "Type": "ENVIRONMENT",
+    }
+    client.list_aliases.return_value = {"Aliases": [alias]}
+    client.get_alias.return_value = alias
+    observer.custom_origins = ()
+    client.list_domain_associations_for_app.return_value = {"DomainAssociations": []}
+    return client, observer, web, scopes, alias

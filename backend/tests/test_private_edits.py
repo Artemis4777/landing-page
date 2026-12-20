@@ -191,6 +191,7 @@ def test_static_publication(blog, monkeypatch, tmp_path):
 
 def test_recover_committed_switch_and_reject_stale_jobs(blog, monkeypatch, tmp_path):
     from fastapi import HTTPException
+
     from app import static_site as site
 
     api, table = blog

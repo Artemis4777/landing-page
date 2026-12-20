@@ -1,0 +1,261 @@
+import io
+import sys
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from threading import Thread
+from types import SimpleNamespace
+from urllib.parse import urlsplit
+from urllib.request import urlopen
+from zipfile import ZipFile
+
+import boto3
+import botocore.session
+import pytest
+import urllib3
+from botocore import xform_name
+from botocore.validate import validate_parameters
+from test_amplify_reader import ARN, provider
+from test_private_edits import NEW, OLD, PATH, blog, url  # noqa: F401
+
+from app import runner
+
+
+def test_hosted_entry_points(blog, monkeypatch, capsys, tmp_path):  # noqa: F811
+    api, _ = blog
+    table = boto3.resource("dynamodb").create_table(
+        TableName="releases",
+        BillingMode="PAY_PER_REQUEST",
+        AttributeDefinitions=[
+            {"AttributeName": k, "AttributeType": "S"} for k in ("PK", "SK")
+        ],
+        KeySchema=[
+            {"AttributeName": "PK", "KeyType": "HASH"},
+            {"AttributeName": "SK", "KeyType": "RANGE"},
+        ],
+    )
+    for name, value in {
+        "PRIVATE_EDITOR": "true",
+        "RELEASE_TABLE": table.name,
+        "READER_PRODUCTION_ARN": ARN,
+        "READER_INSTANCE": "instance",
+        "READER_GROUP": "team",
+        "LOGIN_ORIGIN": "https://login.invalid",
+        "LOGIN_PATH": "/sign-in",
+        "INACTIVE_CANARY": "https://inactive.invalid",
+        "PREVIEW_CANARY": "https://preview.invalid",
+    }.items():
+        monkeypatch.setenv(name, value)
+
+    client, _, _, _, alias = provider()
+    client.get_identity_provider_config.return_value["IdentityProviderConfig"][
+        "IamIdentityCenter"
+    ]["InstanceArn"] = "instance"
+    client.get_app.return_value["AppArn"] = ARN.split("/environment/")[0]
+    alias["Url"] = "https://reader.invalid"
+    archives, history = {}, []
+    client.list_deployments_for_environment.return_value = {"Deployments": history}
+    failures = set()
+
+    def ticket(ZipUpload):
+        return {
+            "SourceUploadId": str(len(archives) + 1),
+            "ZipUpload": dict(ZipUpload, UploadUrl="https://upload.invalid"),
+        }
+
+    def deploy(**kwargs):
+        key = kwargs["SourceConfig"]["ManualUploadSource"]["SourceUploadId"]
+        result = dict(
+            kwargs,
+            DeploymentId=key.zfill(10),
+            DomainName=key.zfill(10) + ".invalid",
+            Status="SUCCEEDED",
+        )
+        history.append(result)
+        client.get_deployment.return_value = result
+        return result
+
+    def promote(**kwargs):
+        alias["RoutingConfig"] = kwargs["RoutingConfig"]
+        if "response" in failures:
+            raise TimeoutError
+
+    client.create_source_upload.side_effect = ticket
+    client.create_deployment.side_effect = deploy
+    client.update_alias_routing.side_effect = promote
+
+    def request(self, method, target, **kwargs):
+        assert kwargs["redirect"] is kwargs["retries"] is False
+        if method == "PUT":
+            if "upload" in failures:
+                raise TimeoutError
+            key = str(len(archives) + 1)
+            data = kwargs["body"]
+            archives[key] = ZipFile(io.BytesIO(data))
+            client.get_source_upload.return_value = {
+                "SourceUploadId": key,
+                "SizeInBytes": len(data),
+                "ZipUpload": {"Digest": kwargs["headers"]["x-amz-checksum-sha256"]},
+            }
+            return SimpleNamespace(status=200)
+        parts = urlsplit(target)
+        active = alias.get("RoutingConfig", [{}])[0].get("DeploymentId", "none")
+        if parts.hostname not in ("reader.invalid", active + ".invalid"):
+            if "leak" in failures and parts.hostname == "0000000001.invalid":
+                return SimpleNamespace(status=200, data=b"stale", headers={})
+            return SimpleNamespace(
+                status=302,
+                data=b"",
+                headers={"Location": "https://login.invalid/sign-in?state=fixture"},
+            )
+        path = parts.path.strip("/")
+        if not path.endswith((".css", ".html")):
+            path = (path + "/" if path else "") + "index.html"
+        try:
+            return SimpleNamespace(
+                status=200, data=archives[active.lstrip("0")].read(path)
+            )
+        except KeyError:
+            return SimpleNamespace(status=404, data=b"")
+
+    monkeypatch.setattr(urllib3.PoolManager, "request", request)
+
+    def execute(*args, fail=False):
+        with monkeypatch.context() as patch:
+            patch.delenv("PRIVATE_EDITOR")
+            patch.setattr(sys, "argv", ["runner", *args])
+            patch.setattr(
+                boto3,
+                "client",
+                lambda name, **kwargs: client if name == "amplifygen3" else None,
+            )
+            if fail:
+                with pytest.raises(SystemExit, match="unconfirmed"):
+                    runner.main()
+            else:
+                runner.main()
+                assert "confirmed" in capsys.readouterr().out
+
+    def status():
+        return api.get(PATH + "/release").json()
+
+    draft = api.post(PATH, json=OLD).json()
+    assert status() == {"state": "idle"}
+    live = api.post(url(draft, "/publish")).json()
+    first = status()["release_id"]
+    assert status()["state"] == "pending"
+    before = table.scan()["Items"]
+    private = api.put(url(live), json=NEW).json()
+    assert before == table.scan()["Items"]
+    original = client.create_deployment.side_effect
+
+    def building(**kwargs):
+        result = original(**kwargs)
+        result["Status"] = "IN_PROGRESS"
+        return result
+
+    client.create_deployment.side_effect = building
+    with pytest.raises(SystemExit) as pending:
+        execute()
+    assert pending.value.code == 2 and status()["state"] == "pending"
+    client.update_alias_routing.assert_not_called()
+    client.create_deployment.side_effect = original
+    execute("--release", first, "--retry-failed", fail=True)
+    history[0]["Status"] = "SUCCEEDED"
+    execute()
+    assert status()["state"] == "confirmed"
+    execute()
+    client.update_alias_routing.assert_called_once()
+    direct = "https://reader.invalid/blog/first"
+
+    def read(target=direct):
+        return request(None, "GET", target, redirect=False, retries=False)
+
+    # The fake CDN only has ZIP bytes. The editor cannot serve these reads.
+    with monkeypatch.context() as patch:
+        patch.setattr(api, "request", lambda *a, **k: pytest.fail("editor stopped"))
+        archives["1"].extractall(tmp_path)
+        handler = partial(SimpleHTTPRequestHandler, directory=str(tmp_path))
+        with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+            thread = Thread(target=server.serve_forever)
+            thread.start()
+            try:
+                with urlopen(
+                    f"http://127.0.0.1:{server.server_port}/blog/first/", timeout=5
+                ) as response:
+                    body = response.read()
+                assert (
+                    b"Old text" in body
+                    and b"Secret" not in body
+                    and b"/api/" not in body
+                )
+            finally:
+                server.shutdown()
+                thread.join()
+
+    hidden = api.post(url(private, "/unpublish")).json()
+    second = status()["release_id"]
+    failures.add("upload")
+    execute(fail=True)
+    assert status()["state"] == "error"
+    assert b"Old text" in read().data
+    failures.clear()
+    failures.add("response")
+    execute("--release", second, "--renew-upload", fail=True)
+    assert read().status == 404
+    assert api.post(url(hidden, "/publish")).status_code == 409
+    failures.clear()
+    failures.add("leak")
+    history.pop(0)  # durable hostname inventory still required
+    execute(fail=True)
+    assert status()["state"] == "error"
+    failures.clear()
+    execute()
+    execute("--release", first, fail=True)
+    assert client.update_alias_routing.call_count == 2
+    assert read("https://0000000001.invalid/blog/first").status == 302
+    assert all(read(direct + s).status == 404 for s in ("", "/", "/index.html"))
+    live = api.post(url(hidden, "/publish")).json()
+    execute()
+    assert b"Secret" in read().data
+    assert api.delete(url(live)).status_code == 204
+    assert status()["action"] == "delete"
+    execute()
+    assert read().status == 404
+
+    # Withdraw while the previous worker is inspecting a successful deployment.
+    draft = api.post(PATH, json=OLD).json()
+    live = api.post(url(draft, "/publish")).json()
+
+    def supersede(**kwargs):
+        with monkeypatch.context() as editor:
+            editor.setenv("PRIVATE_EDITOR", "true")
+            assert api.post(url(live, "/unpublish")).status_code == 200
+        return history[-1]
+
+    client.get_deployment.side_effect = supersede
+    assert status()["state"] == "pending", (draft, live, status())
+    count = client.update_alias_routing.call_count
+    execute(fail=True)
+    assert client.update_alias_routing.call_count == count
+    assert status()["action"] == "unpublish" and status()["state"] == "pending"
+    assert read().status == 404
+
+    client.get_deployment.side_effect = None
+    current = status()["release_id"]
+    client.create_deployment.side_effect = building
+    with pytest.raises(SystemExit):
+        execute()
+    history[-1]["Status"] = "FAILED"
+    execute(fail=True)
+    assert status()["state"] == "error"
+    client.create_deployment.side_effect = original
+    execute("--release", current, "--retry-failed")
+    assert read().status == 404
+
+    model = botocore.session.get_session().get_service_model("amplifygen3")
+    operations = {xform_name(k): k for k in model.operation_names}
+    for method, args, kwargs in client.method_calls:
+        assert not args
+        validate_parameters(
+            kwargs, model.operation_model(operations[method]).input_shape
+        )

@@ -8,8 +8,8 @@ from boto3.dynamodb.conditions import Key
 from botocore.exceptions import ClientError
 from fastapi import APIRouter, Depends, HTTPException, Query
 
-from app.static_site import publication_status, site_lock
 from app.schemas.posts import PublishedPost, PublishedPostSummary
+from app.static_site import publication_status, site_lock
 
 router = APIRouter(prefix="/api/posts", tags=["posts"])
 

@@ -7,6 +7,23 @@ Parameters:
     Description: Immutable ECR image URI, including its release tag.
 
 Resources:
+  ReleaseTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      SSESpecification:
+        SSEEnabled: true
+      AttributeDefinitions:
+        - {AttributeName: PK, AttributeType: S}
+        - {AttributeName: SK, AttributeType: S}
+      KeySchema:
+        - {AttributeName: PK, KeyType: HASH}
+        - {AttributeName: SK, KeyType: RANGE}
+
   PostsTable:
     Type: AWS::DynamoDB::Table
     DeletionPolicy: Retain
@@ -153,6 +170,10 @@ Resources:
                   - logs:CreateLogStream
                   - logs:PutLogEvents
                 Resource: !Sub "${ApiLogGroup.Arn}:*"
+              - Sid: CommitRelease
+                Effect: Allow
+                Action: [dynamodb:PutItem, dynamodb:DeleteItem, dynamodb:GetItem]
+                Resource: !GetAtt ReleaseTable.Arn
               - Sid: ReadAndWritePosts
                 Effect: Allow
                 Action:
@@ -180,6 +201,7 @@ Resources:
       Timeout: 30
       Environment:
         Variables:
+          RELEASE_TABLE: !Ref ReleaseTable
           POSTS_TABLE_NAME: !Ref PostsTable
 
           COGNITO_REGION: !Ref AWS::Region
@@ -188,6 +210,8 @@ Resources:
           PRIVATE_EDITOR: "true"
 
 Outputs:
+  ReleaseTableName:
+    Value: !Ref ReleaseTable
   EditorFunctionArn:
     Value: !GetAtt ApiFunction.Arn
   PostsTableName:

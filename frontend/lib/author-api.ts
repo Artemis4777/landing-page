@@ -70,3 +70,13 @@ export function changePostPublication(token: string, post: AuthorPost, data: Pos
 export function deleteAuthorPost(token: string, post: AuthorPost) {
   return authorRequest<void>(postPath(post), token, { method: "DELETE" });
 }
+
+export async function deliveryStatus(token: string) {
+  const result = await authorRequest<{state: string; release_id?: string}>("/api/author/posts/release", token);
+  if (result.state === "local" || result.state === "idle") return "";
+  const id = result.release_id;
+  if (!id) throw new Error();
+  if (result.state === "confirmed") return "Reader checks passed for " + id;
+  if (result.state === "pending") return "Reader update pending for " + id;
+  return "Reader update unconfirmed. Check the runner for " + id;
+}

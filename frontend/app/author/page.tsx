@@ -2,12 +2,13 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { MarkdownContent } from "@/components/markdown-content";
 import {
   AuthorRequestError,
   deleteAuthorPost,
+  deliveryStatus,
   listAuthorPosts,
   changePostPublication,
   saveAuthorPost,
@@ -48,6 +49,20 @@ export default function AuthorPage() {
   const [notice, setNotice] = useState<string | null>(null);
   const [ready, setReady] = useState(false);
 
+  const [delivery, setDelivery] = useState("");
+
+  const deliveryRequest = useRef(0);
+
+  async function refreshDelivery() {
+    const request = ++deliveryRequest.current;
+    try {
+      const result = await deliveryStatus(await requireAuthorToken());
+      if (request === deliveryRequest.current) setDelivery(result);
+    } catch {
+      if (request === deliveryRequest.current) setDelivery("Reader status unavailable. Check again before assuming a change is live.");
+    }
+  }
+
   const selected = posts.find((post) => post.id === selectedId);
   const published = selected?.status === "published";
   const valid = Boolean(form.title && form.slug && form.body_markdown);
@@ -68,6 +83,7 @@ export default function AuthorPage() {
         if (active) {
           setPosts(result);
           setReady(true);
+          void refreshDelivery();
         }
       } catch (cause) {
         if (!active) return;
@@ -117,11 +133,12 @@ export default function AuthorPage() {
       setSelectedId(saved.id);
       setSlugEdited(true);
       setNotice(action === "save" ? "Draft saved."
-        : action === "unpublish" ? "Post unpublished and returned to drafts."
-        : published ? "Changes published." : "Post published.");
+        : action === "unpublish" ? "Withdrawal requested. Draft saved."
+        : "Publication requested.");
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not save this post.");
     } finally {
+      if (action !== "save") await refreshDelivery();
       setBusy(false);
     }
   }
@@ -136,10 +153,11 @@ export default function AuthorPage() {
       await deleteAuthorPost(token, selected);
       setPosts((current) => current.filter((post) => post.id !== selected.id));
       startNewPost();
-      setNotice("Post deleted.");
+      setNotice(published ? "Post deleted. Withdrawal requested." : "Post deleted.");
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not delete the post.");
     } finally {
+      if (published) await refreshDelivery();
       setBusy(false);
     }
   }
@@ -196,7 +214,7 @@ export default function AuthorPage() {
                   <li key={post.id}>
                     <button className={`w-full py-3 text-left ${selectedId === post.id ? "text-emerald-900" : "text-zinc-700 hover:text-zinc-950"}`} disabled={busy} onClick={() => editPost(post)} type="button">
                       <span className="block truncate text-sm font-medium">{post.title || "Untitled"}</span>
-                      <span className="mt-1 block text-xs capitalize text-zinc-500">{post.has_private_changes ? "Published · Private edits" : post.status}</span>
+                      <span className="mt-1 block text-xs capitalize text-zinc-500">{post.has_private_changes ? "Public snapshot · Private edits" : post.status === "published" ? "Public snapshot" : "Draft"}</span>
                     </button>
                   </li>
                 ))}
@@ -232,10 +250,14 @@ export default function AuthorPage() {
 
             {published && (
               <p className="mt-4 text-sm text-zinc-600">
-                Readers see the last published version until you publish changes. Unpublish hides the post and saves these edits privately.
+                Draft edits stay private. The previous version may remain visible until delivery completes.
               </p>
             )}
             {error ? <p className="mt-4 rounded-md bg-red-50 p-3 text-sm text-red-800" role="alert">{error}</p> : null}
+            {delivery && <p className="mt-4 break-words text-sm" aria-live="polite">
+              {delivery} <button type="button" disabled={busy} className="underline"
+                onClick={() => void refreshDelivery()}>Check delivery</button>
+            </p>}
             {notice ? <p className="mt-4 rounded-md bg-emerald-50 p-3 text-sm text-emerald-900" role="status">{notice}</p> : null}
 
             {preview ? (

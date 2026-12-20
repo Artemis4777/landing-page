@@ -1,9 +1,9 @@
 # Gen 3 public reader rehearsal
 
-This is an offline-tested provider for the [single-host publication proof](local-static.md).
-The editor still publishes locally. A local 200 or active symlink says nothing
-about hosted delivery. No AWS client, probes or automatic trigger are installed
-in the web process. Keep the private editor and its authentication separate.
+The [hosted runner](runner.md) reuses the provider from the
+[single-host proof](local-static.md). The private editor writes durable intent.
+Only the separate runner contacts Amplify. Local activation cannot establish
+hosted delivery.
 
 ## Stack and bootstrap for a later approved staging exercise
 
@@ -42,20 +42,20 @@ in the web process. Keep the private editor and its authentication separate.
    Verify the exact ARN, requested DNS records, certificate, ACTIVE status,
    HTTPS and hostname routing. Do not attach the editor domain.
 
-## Explicit runner and retry
+## Offline adapter rehearsal only
 
 With frontend dependencies installed and backend dev requirements available,
 run `cd backend && python -m pytest -q`. The adapter test uses the FastAPI
 author endpoints, Moto, real rendering and a fake Gen 3 client. Check for skips.
 
 The entry point is `Reader(client, app, production_arn, group_id, checks).publish(table, release_id)`.
-Use a dedicated trusted runner with the local table and lock from #5.
+Use fake services with the local table and lock from #5.
 Keep cloud credentials entirely out of mock author mode and the editor.
 Supply a separately scoped amplifygen3 client (model checked against botocore
 1.45.5, total_max_attempts=1), the production stack output and expected team.
 Provide EdgeChecks with the same ARN, canary URLs, every custom origin without
 trailing slashes, and independent anonymous challenge and GET functions.
-No live probe implementation is enabled. Reject redirects to unrelated sites,
+The hosted CLI supplies its own probes and rejects custom domains. Reject redirects to unrelated sites,
 auth errors, missing canaries and responses containing protected bytes.
 A generic 403 or 404 alone cannot establish a working sign-in challenge.
 

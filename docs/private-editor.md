@@ -2,8 +2,7 @@
 
 No cloud deployment has been tested. The reader still gets only prebuilt
 static files and no backend permissions. Never upload the Next.js application
-to the reader. Publishing changes DynamoDB state. Hosted reader delivery is
-a separate, unfinished step.
+to the reader. Publishing changes DynamoDB state. The [publishing runner](runner.md) handles delivery separately.
 
 ## Offline checks
 

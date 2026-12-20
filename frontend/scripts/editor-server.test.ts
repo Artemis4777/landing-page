@@ -16,7 +16,7 @@ test("only validated post requests invoke the private function", async () => {
     async verify(token: string) { assert.equal(token, "fixture"); },
     async invoke(event: object) {
       events.push(event);
-      return { statusCode: 201, body: '{"status":"draft"}' };
+      return { statusCode: "rawPath" in event && event.rawPath === path + "/release" ? 200 : 201, body: '{"status":"draft"}' };
     },
   };
   const post = (suffix = "", extra = {}) => new Request(origin + path + suffix, {
@@ -25,7 +25,7 @@ test("only validated post requests invoke the private function", async () => {
   for (const req of [
     post("", { authorization: "" }), post("", { authorization: "Bearer invalid" }),
     post("", { origin: "https://other.example.test" }), post("", { "sec-fetch-site": "cross-site" }),
-    post("/images"), post("?version=1"), post("", { "content-type": "text/plain" }),
+    post("/release"), post("/images"), post("?version=1"), post("", { "content-type": "text/plain" }),
     new Request(origin + path, { headers, method: "DELETE" }),
   ]) {
     const result = await editor(req, deps);
@@ -37,6 +37,10 @@ test("only validated post requests invoke the private function", async () => {
   assert.equal(result.status, 201);
   assert.equal(events.length, 1);
   assert.doesNotMatch(JSON.stringify(events), /never-forward/);
+  const status = await editor(new Request(origin + path + "/release", { headers }), deps);
+  assert.equal(status.status, 200);
+  assert.equal(events.length, 2);
+  assert.match(status.headers.get("cache-control")!, /no-store/);
   const failure = await editor(post(), { ...deps, async invoke() { throw Error("sensitive"); } });
   assert.equal(failure.status, 502);
   assert.equal(await failure.text(), "");

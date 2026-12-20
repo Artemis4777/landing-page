@@ -14,3 +14,6 @@ resources. Applying this revision to an existing stack could remove them.
   Cognito pool and client, Authors group, logs and direct-invoke Lambda.
 - `editor.yaml` provides a separate empty hosting app. Invocation starts off.
 - `reader.yaml` is the independent [static reader](../docs/amplify-reader.md).
+- After backend and reader bootstrap, `runner.yaml` scopes an operator-assumed
+  role to the new release table and reader. Follow the [runner setup and
+  recovery steps](../docs/runner.md). There is no deployment trigger.

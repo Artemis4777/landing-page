@@ -1,0 +1,250 @@
+"""One invocation drains the current intent. No event supplies content or URLs."""
+
+import argparse
+import os
+import re
+from dataclasses import replace
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from urllib.parse import urlsplit
+
+import boto3
+import urllib3
+from boto3.dynamodb.conditions import Key
+from botocore.config import Config
+
+from app import static_site as site
+from app.amplify_reader import Building, Reader, require
+from app.reader_edges import EdgeChecks
+
+
+def run(table, reader, expected=None, *, renew_upload=False, retry_failed=False):
+    def head():
+        return table.get_item(Key=site.HEAD, ConsistentRead=True).get("Item", {})
+
+    job = head()
+    release = job.get("release_id")
+    require(not expected or release == expected, "Superseded release")
+    if not release or job["state"] == "confirmed":
+        return job.get("state", "idle")
+    revision = job["revision"]
+    state = job.get("journal", {})
+
+    def eligible():
+        current = head()
+        require(
+            current.get("release_id") == release and current["revision"] == revision,
+            "Superseded attempt",
+        )
+
+    def save_status(status, **changes):
+        nonlocal revision
+        state.update(changes)
+        # Only one worker can win the transition to promoting. No lease
+        # expiry can authorize a second request while the first is in flight.
+        barrier = "SET promoting = :yes," if state.get("promoting") else "SET"
+        remove = "" if state.get("promoting") else " REMOVE promoting"
+        values = {
+            ":id": release,
+            ":old": revision,
+            ":new": revision + 1,
+            ":journal": state,
+            ":status": status,
+        }
+        if state.get("promoting"):
+            values[":yes"] = True
+        table.update_item(
+            Key=site.HEAD,
+            ConditionExpression="release_id = :id AND #r = :old",
+            UpdateExpression=barrier
+            + " #r = :new, #j = :journal, #s = :status"
+            + remove,
+            ExpressionAttributeNames={"#s": "state", "#r": "revision", "#j": "journal"},
+            ExpressionAttributeValues=values,
+        )
+        revision += 1
+
+    def save(**changes):
+        save_status("confirmed" if changes.get("confirmed") else "pending", **changes)
+
+    if retry_failed:
+        require(
+            expected == release
+            and state.get("deployment")
+            and not state.get("promoting")
+            and not state.get("routed")
+            and state.get("target") == reader.production_arn,
+            "Expected a named release before promotion",
+        )
+        reader.preflight()
+        failed = reader.client.get_deployment(
+            **reader.target, DeploymentId=state["deployment"]
+        )
+        require(
+            failed["DeploymentId"] == state["deployment"]
+            and failed["Status"] in ("FAILED", "CANCELLED", "EXPIRED"),
+            "Deployment failure not established",
+        )
+        save(deployment=None, creating=False, requesting=False, source=None)
+
+    if renew_upload:
+        require(
+            expected == release
+            and not state.get("creating")
+            and not state.get("deployment"),
+            "Renew only an identified pre-deployment upload",
+        )
+        save(requesting=False, source=None)
+
+    try:
+        with TemporaryDirectory() as tmp:
+            directory = Path(tmp) / "release-current"
+            directory.mkdir()
+            site._render(site._snapshot(table, "", None), directory)
+
+            def rows(pk):
+                options = {}
+                while True:
+                    page = table.query(
+                        KeyConditionExpression=Key("PK").eq(pk),
+                        ConsistentRead=True,
+                        **options,
+                    )
+                    yield from page["Items"]
+                    if not page.get("LastEvaluatedKey"):
+                        return
+                    options["ExclusiveStartKey"] = page["LastEvaluatedKey"]
+
+            slugs = tuple(item["SK"] for item in rows("PATH"))
+            require(
+                all(re.fullmatch("[a-z0-9]+(?:-[a-z0-9]+)*", s) for s in slugs),
+                "Invalid path",
+            )
+            domains = tuple(
+                item["domain"] for item in rows("SITE") if item["SK"] != "PUBLICATION"
+            )
+            checks = replace(
+                reader.observer, historical_slugs=slugs, known_domains=domains
+            )
+
+            def remember(deployment):
+                # Retain probe targets even if Amplify later prunes its history.
+                table.update_item(
+                    Key={"PK": "SITE", "SK": "DEPLOY#" + deployment["DeploymentId"]},
+                    UpdateExpression="SET #d = :domain",
+                    ConditionExpression="attribute_not_exists(#d) OR #d = :domain",
+                    ExpressionAttributeNames={"#d": "domain"},
+                    ExpressionAttributeValues={":domain": deployment["DomainName"]},
+                )
+
+            reader = replace(reader, observer=checks, remember=remember)
+            eligible()
+            reader.deliver(directory, release, state, save, eligible)
+            return "confirmed"
+    except Building:
+        save_status("pending")
+        return "pending"
+    except Exception:
+        # A stale worker cannot overwrite a newer journal or its status.
+        save_status("error")
+        raise
+
+
+def observer(arn, request):
+    login = os.environ["LOGIN_ORIGIN"]
+    require(re.fullmatch(r"https://[a-z0-9.-]+", login), "Invalid login origin")
+
+    def get(url):
+        require(
+            re.fullmatch(r"https://[a-z0-9.-]+(?:/[a-zA-Z0-9./_-]*)?", url),
+            "Invalid probe URL",
+        )
+        return request(
+            "GET",
+            url,
+            redirect=False,
+            retries=False,
+            timeout=10,
+            headers={"Accept-Encoding": "identity"},
+        )
+
+    def challenged(url):
+        result = get(url)
+        location = urlsplit(result.headers.get("Location", ""))
+        return (
+            result.status in (302, 303, 307)
+            and result.data == b""
+            and location.scheme == "https"
+            and "https://" + location.netloc == login
+            and location.path == os.environ["LOGIN_PATH"]
+        )
+
+    def fetch(url):
+        result = get(url)
+        return result.status, result.data
+
+    return EdgeChecks(
+        arn,
+        os.environ["INACTIVE_CANARY"],
+        os.environ["PREVIEW_CANARY"],
+        challenged,
+        fetch,
+    )
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--release")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--renew-upload", action="store_true")
+    mode.add_argument("--retry-failed", action="store_true")
+    args = parser.parse_args()
+    try:
+        require(
+            not any(
+                os.getenv(k)
+                for k in (
+                    "LOCAL_AUTHOR_MODE",
+                    "LOCAL_STATIC_SITE",
+                    "PRIVATE_EDITOR",
+                    "DYNAMODB_ENDPOINT_URL",
+                )
+            ),
+            "Separate runner required",
+        )
+        arn = os.environ["READER_PRODUCTION_ARN"]
+        region = arn.split(":")[3]
+        app = arn.split(":app/")[1].split("/")[0]
+        config = Config(
+            retries={"total_max_attempts": 1}, ignore_configured_endpoint_urls=True
+        )
+        client = boto3.client("amplifygen3", region_name=region, config=config)
+        table = boto3.resource("dynamodb", region_name=region, config=config).Table(
+            os.environ["RELEASE_TABLE"]
+        )
+        reader = Reader(
+            client,
+            app,
+            arn,
+            os.environ["READER_GROUP"],
+            observer(arn, urllib3.PoolManager().request),
+            instance=os.environ["READER_INSTANCE"],
+        )
+        result = run(
+            table,
+            reader,
+            args.release,
+            renew_upload=args.renew_upload,
+            retry_failed=args.retry_failed,
+        )
+        print(result)
+        if result == "pending":
+            raise SystemExit(2)
+    except Exception:  # noqa: BLE001 - never print presigned URLs or SDK errors
+        raise SystemExit(
+            "Delivery unconfirmed. Inspect release and routing before retry."
+        ) from None
+
+
+if __name__ == "__main__":
+    main()

@@ -1,3 +1,4 @@
+import os
 from contextlib import nullcontext
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
@@ -10,7 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from app.auth import require_author
 from app.routes.posts import consistent_posts
 from app.schemas.author_posts import AuthorPost, PostDraftInput
-from app.static_site import stage_publication
+from app.static_site import HEAD, stage_publication
 
 router = APIRouter(prefix="/api/author/posts", tags=["author posts"])
 AuthorIdentity = Annotated[dict[str, Any], Depends(require_author)]
@@ -94,6 +95,9 @@ def _commit(table: Any, post_id: str, version: str | None, post: dict | None, dr
             ]
         )
     except ClientError as exc:
+        reasons = exc.response.get("CancellationReasons", [])
+        if publication and reasons and reasons[-1].get("Code") == "ConditionalCheckFailed":
+            raise HTTPException(409, "Publication busy. Check delivery and retry.") from exc
         if any(
             reason.get("Code") in {"ConditionalCheckFailed", "TransactionConflict"}
             for reason in exc.response.get("CancellationReasons", [])
@@ -205,3 +209,15 @@ def delete_post(post_id: str, version: str, table: PostsTable, _author: AuthorId
     post, _ = _current(table, post_id, version)
     with (stage_publication(table, post_id, None) if post["status"] == "published" else nullcontext([])) as publication:
         _commit(table, post_id, version, None, None, publication)
+
+
+@router.get("/release")
+def release_status(table: PostsTable, _author: AuthorIdentity):
+    if os.getenv("PRIVATE_EDITOR") != "true":
+        return {"state": "local"}
+    item = table.meta.client.get_item(
+        TableName=os.environ["RELEASE_TABLE"], Key=HEAD, ConsistentRead=True
+    ).get("Item")
+    if not item:
+        return {"state": "idle"}
+    return {k: item[k] for k in ("release_id", "action", "state")}

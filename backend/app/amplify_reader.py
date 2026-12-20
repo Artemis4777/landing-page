@@ -1,4 +1,4 @@
-"""Explicit single-host runner. Never invoked by the author API."""
+"""Shared manual promotion adapter. Never invoked by the author API."""
 
 import json
 import os
@@ -15,6 +15,10 @@ from app.reader_edges import EdgeChecks
 
 class Pending(RuntimeError):
     """Retry the same committed release after inspecting the reported condition."""
+
+
+class Building(Pending):
+    """The provider reports work in progress."""
 
 
 def require(ok, message):
@@ -44,6 +48,8 @@ class Reader:
     group_id: str
     observer: EdgeChecks
     upload: Any = put_zip
+    instance: str | None = None
+    remember: Any = None
 
     @property
     def target(self):
@@ -61,13 +67,24 @@ class Reader:
             and not app.get("Backend"),
             "Expected a dedicated upload-only app",
         )
+        if self.remember:
+            require(
+                app["AppArn"] == self.production_arn.split("/environment/")[0]
+                and self.instance,
+                "Expected pinned reader and team",
+            )
+            self.alias()
         provider = self.client.get_identity_provider_config(AppName=self.app)
         team = provider["IdentityProviderConfig"].get("IamIdentityCenter", {})
         require(
             provider["AppName"] == self.app
             and provider["Status"] == "ACTIVE"
             and self.group_id
-            and team.get("GroupId") == self.group_id,
+            and team.get("GroupId") == self.group_id
+            and (
+                self.instance is None
+                or (self.instance and team.get("InstanceArn") == self.instance)
+            ),
             "Identity Center team unavailable",
         )
         for name, scope in (
@@ -130,7 +147,11 @@ class Reader:
             alias["Type"] == "ENVIRONMENT"
             and alias["AliasArn"]
             == self.production_arn + "/alias/" + alias["AliasName"]
-            and not alias.get("GradualRolloutState"),
+            and not alias.get("GradualRolloutState")
+            and alias.get("GradualRolloutConfig", {})
+            .get("PresetConfig", {})
+            .get("Preset", "ALL_AT_ONCE")
+            == "ALL_AT_ONCE",
             "Unexpected routing",
         )
         domains = list(
@@ -170,26 +191,8 @@ class Reader:
                 site.fingerprint(directory) == head["fingerprint"],
                 "Rebuild changed files",
             )
-            data, digest = artifact(directory)
             path = site.ROOT / "reader.json"
             state = json.loads(path.read_text()) if path.exists() else {}
-            require(
-                state.get("target", self.production_arn) == self.production_arn,
-                "Runner already bound to another environment",
-            )
-            self.preflight()
-            if state.get("release") != release_id:
-                if state.get("promoting"):
-                    require(
-                        self.alias().get("RoutingConfig") == state["promoting"],
-                        "Reconcile previous routing request first",
-                    )
-                state = {
-                    "target": self.production_arn,
-                    "release": release_id,
-                    "digest": digest,
-                }
-            require(state["digest"] == digest, "Artifact changed")
 
             def save(**changes):
                 state.update(changes)
@@ -197,106 +200,154 @@ class Reader:
                 temp.write_text(json.dumps(state))
                 temp.replace(path)
 
-            label = f"{release_id} {digest}"
-            if not state.get("deployment"):
-                if state.get("creating"):
-                    matches = [
-                        d
-                        for d in self.pages(
-                            self.client.list_deployments_for_environment, "Deployments"
-                        )
-                        if d.get("Description") == label
-                        and d["SourceConfig"]
-                        .get("ManualUploadSource", {})
-                        .get("SourceUploadId")
-                        == state["source"]
-                    ]
-                    require(len(matches) == 1, "Deployment creation still uncertain")
-                    save(deployment=matches[0]["DeploymentId"])
-                else:
-                    if not state.get("source"):
-                        require(
-                            not state.get("requesting"),
-                            "Lost upload ticket. Rebuild from committed posts.",
-                        )
-                        save(requesting=True)
-                        ticket = self.client.create_source_upload(
-                            ZipUpload={"Digest": digest}
-                        )
-                        save(source=ticket["SourceUploadId"])
-                        self.preflight()
-                        eligible()
-                        self.upload(ticket["ZipUpload"]["UploadUrl"], data, digest)
-                    remote = self.client.get_source_upload(
-                        SourceUploadId=state["source"]
+            return self.deliver(directory, release_id, state, save, eligible)
+
+    def deliver(self, directory, release_id, state, save, eligible):
+        data, digest = artifact(directory)
+        require(
+            state.get("target", self.production_arn) == self.production_arn,
+            "Runner already bound to another environment",
+        )
+        self.preflight()
+        if state.get("release") != release_id:
+            if state.get("promoting"):
+                require(
+                    self.alias().get("RoutingConfig") == state["promoting"],
+                    "Reconcile previous routing request first",
+                )
+            state.clear()
+            state.update(
+                {
+                    "target": self.production_arn,
+                    "release": release_id,
+                    "digest": digest,
+                }
+            )
+        require(state["digest"] == digest, "Artifact changed")
+
+        label = f"{release_id} {digest}"
+        if not state.get("deployment"):
+            if state.get("creating"):
+                matches = [
+                    d
+                    for d in self.pages(
+                        self.client.list_deployments_for_environment, "Deployments"
                     )
+                    if d.get("Description") == label
+                    and d["SourceConfig"]
+                    .get("ManualUploadSource", {})
+                    .get("SourceUploadId")
+                    == state["source"]
+                ]
+                require(len(matches) == 1, "Deployment creation still uncertain")
+                save(deployment=matches[0]["DeploymentId"])
+            else:
+                if not state.get("source"):
                     require(
-                        remote["SourceUploadId"] == state["source"]
-                        and remote["ZipUpload"]["Digest"] == digest
-                        and remote["SizeInBytes"] == len(data),
-                        "Upload unconfirmed",
+                        not state.get("requesting"),
+                        "Lost upload ticket. Rebuild from committed posts.",
                     )
+                    save(requesting=True)
+                    ticket = self.client.create_source_upload(
+                        ZipUpload={"Digest": digest}
+                    )
+                    save(source=ticket["SourceUploadId"])
                     self.preflight()
                     eligible()
-                    save(creating=True)
-                    result = self.client.create_deployment(
-                        **self.target,
-                        Description=label,
-                        SourceConfig={
-                            "ManualUploadSource": {
-                                "SourceUploadId": state["source"],
-                                "SourceType": "PREBUILT_ARTIFACT",
-                            }
-                        },
-                    )
-                    save(deployment=result["DeploymentId"])
-
-            deployment = self.client.get_deployment(
-                **self.target, DeploymentId=state["deployment"]
-            )
-            require(
-                deployment.items() >= self.target.items()
-                and deployment["DeploymentId"] == state["deployment"]
-                and deployment["Description"] == label
-                and deployment["SourceConfig"]["ManualUploadSource"]
-                == {
-                    "SourceUploadId": state["source"],
-                    "SourceType": "PREBUILT_ARTIFACT",
-                }
-                and deployment["Status"] == "SUCCEEDED",
-                "Deployment pending or failed. Inspect status before rebuilding.",
-            )
-            route = [{"DeploymentId": state["deployment"], "Weight": 100}]
-            alias = self.alias()
-            if alias.get("RoutingConfig") != route:
+                    self.upload(ticket["ZipUpload"]["UploadUrl"], data, digest)
+                remote = self.client.get_source_upload(SourceUploadId=state["source"])
                 require(
-                    not state.get("promoting") and not state.get("confirmed"),
-                    "Routing uncertain or drifted",
+                    remote["SourceUploadId"] == state["source"]
+                    and remote["ZipUpload"]["Digest"] == digest
+                    and remote["SizeInBytes"] == len(data),
+                    "Upload unconfirmed",
                 )
                 self.preflight()
                 eligible()
-                save(promoting=route)
-                self.client.update_alias_routing(
-                    **self.target, AliasName=alias["AliasName"], RoutingConfig=route
+                save(creating=True)
+                result = self.client.create_deployment(
+                    **self.target,
+                    Description=label,
+                    SourceConfig={
+                        "ManualUploadSource": {
+                            "SourceUploadId": state["source"],
+                            "SourceType": "PREBUILT_ARTIFACT",
+                        }
+                    },
                 )
-                alias = self.alias()
-            require(alias.get("RoutingConfig") == route, "Routing pending")
-            self.preflight()
+                save(deployment=result["DeploymentId"])
+
+        deployment = self.client.get_deployment(
+            **self.target, DeploymentId=state["deployment"]
+        )
+        require(
+            deployment.items() >= self.target.items()
+            and deployment["DeploymentId"] == state["deployment"]
+            and deployment["Description"] == label
+            and deployment["SourceConfig"]["ManualUploadSource"]
+            == {
+                "SourceUploadId": state["source"],
+                "SourceType": "PREBUILT_ARTIFACT",
+            },
+            "Unexpected deployment identity",
+        )
+        if deployment["Status"] in ("QUEUED", "IN_PROGRESS"):
+            raise Building("Deployment pending")
+        require(deployment["Status"] == "SUCCEEDED", "Deployment failed")
+        if self.remember:
+            require(deployment.get("DomainName"), "Deployment hostname missing")
+            self.remember(deployment)
+        route = [{"DeploymentId": state["deployment"], "Weight": 100}]
+        alias = self.alias()
+        if self.remember and alias.get("RoutingConfig") == route:
             require(
-                self.observer.serving(
-                    alias,
-                    deployment,
-                    directory,
-                    list(
-                        self.pages(
-                            self.client.list_deployments_for_environment, "Deployments"
-                        )
-                    ),
-                )
-                is True,
-                "Edge visibility unconfirmed",
+                state.get("promoting") == route or state.get("routed"),
+                "Unexpected activation outside runner",
             )
+        if alias.get("RoutingConfig") != route:
+            require(
+                not state.get("promoting")
+                and not state.get("confirmed")
+                and not state.get("routed"),
+                "Routing uncertain or drifted",
+            )
+            self.preflight()
+            if self.remember:
+                require(
+                    all(
+                        self.observer.challenged(
+                            "https://" + deployment["DomainName"] + path
+                        )
+                        is True
+                        for path in self.observer.pages(directory)
+                    ),
+                    "Candidate URL accessible before promotion",
+                )
             eligible()
-            require(self.alias().get("RoutingConfig") == route, "Routing changed")
-            save(promoting=None, confirmed=True)
-            return state["deployment"]
+            save(promoting=route)
+            self.client.update_alias_routing(
+                **self.target, AliasName=alias["AliasName"], RoutingConfig=route
+            )
+            alias = self.alias()
+        require(alias.get("RoutingConfig") == route, "Routing pending")
+        if state.get("promoting"):
+            save(promoting=None, routed=True)
+        self.preflight()
+        require(
+            self.observer.serving(
+                alias,
+                deployment,
+                directory,
+                list(
+                    self.pages(
+                        self.client.list_deployments_for_environment, "Deployments"
+                    )
+                ),
+            )
+            is True,
+            "Edge visibility unconfirmed",
+        )
+        eligible()
+        require(self.alias().get("RoutingConfig") == route, "Routing changed")
+        save(promoting=None, confirmed=True)
+        return state["deployment"]

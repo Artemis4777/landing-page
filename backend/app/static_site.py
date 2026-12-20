@@ -98,6 +98,11 @@ def activate(table: Any, release_id: str) -> None:
 
 @contextmanager
 def stage_publication(table: Any, post_id: str, replacement: dict | None):
+    if os.getenv("PRIVATE_EDITOR") == "true":
+        from app.releases import intent
+
+        yield intent(post_id, replacement)
+        return
     if os.getenv("LOCAL_STATIC_SITE") != "true":
         yield []
         return
@@ -133,6 +138,7 @@ def stage_publication(table: Any, post_id: str, replacement: dict | None):
 
 def main():
     import argparse
+
     from app.routes.posts import get_posts_table
 
     parser = argparse.ArgumentParser()

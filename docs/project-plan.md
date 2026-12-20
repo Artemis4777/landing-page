@@ -51,8 +51,7 @@ Build a personal landing page and blog that makes writing and publishing posts a
 
 The public reader uses prebuilt static HTML and CSS. The
 [Amplify Gen 3 rehearsal](amplify-reader.md) covers infrastructure,
-manual promotion and recovery with fakes. Hosted release automation and
-live verification remain open. Private editor hosting is separate.
+manual promotion and recovery with fakes. The [separate runner](runner.md) pulls durable release intent and journals promotion. Operator invocation is required. Live verification remains open. Private editor hosting is separate.
 
 ## MVP acceptance criteria
 

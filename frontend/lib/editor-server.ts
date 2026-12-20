@@ -21,7 +21,8 @@ export async function editor(request: Request, deps: Dependencies) {
   const match = item.exec(pathname);
   const allowed = match
     ? version.test(search) && (match[1] ? method === "POST" : ["PUT", "DELETE"].includes(method))
-    : pathname === "/api/author/posts" && !search && ["GET", "POST"].includes(method);
+    : !search && ((pathname === "/api/author/posts" && ["GET", "POST"].includes(method))
+      || (pathname === "/api/author/posts/release" && method === "GET"));
   if (!allowed) return reply(404);
   if (!/^https:\/\/[a-z0-9.-]+$/.test(deps.origin)) return reply(503);
   if (headers.get("sec-fetch-site") !== "same-origin" ||
