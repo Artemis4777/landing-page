@@ -1,5 +1,6 @@
 """Opt-in single-host local publisher. Serve only the current symlink."""
 
+import hashlib
 import json
 import os
 import subprocess
@@ -38,6 +39,14 @@ def _snapshot(table: Any, post_id: str, replacement: dict | None) -> list[dict]:
         posts.append(replacement)
     posts.sort(key=lambda item: (item["published_at"], item["id"]), reverse=True)
     return [PublishedPost(**item).model_dump(mode="json") for item in posts]
+
+
+def fingerprint(directory: Path) -> str:
+    files = {
+        str(path.relative_to(directory)): hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in sorted(directory.rglob("*")) if path.is_file()
+    }
+    return hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
 
 
 def _render(posts: list[dict], directory: Path) -> None:
@@ -102,6 +111,7 @@ def stage_publication(table: Any, post_id: str, replacement: dict | None):
     directory = Path(mkdtemp(prefix="release-", dir=ROOT))
     try:
         _render(_snapshot(table, post_id, replacement), directory)
+        digest = fingerprint(directory)
     except Exception as exc:
         rmtree(directory, ignore_errors=True)
         raise HTTPException(503, "Static build failed. Nothing changed. Try again.") from exc
@@ -113,6 +123,7 @@ def stage_publication(table: Any, post_id: str, replacement: dict | None):
             "publish" if replacement["status"] == "published" else "unpublish"
         )
     job = {**HEAD, "release_id": directory.name, "post_id": post_id, "action": action}
+    job["fingerprint"] = digest
     yield [{"Put": {"TableName": table.name, "Item": job, **guard}}]
     try:
         activate(table, directory.name)

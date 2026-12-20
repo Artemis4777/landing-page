@@ -1,0 +1,87 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Dedicated Gen 3 static reader. Configure access control before uploading.
+Parameters:
+  AppName:
+    Type: String
+    AllowedPattern: '[a-z][a-z0-9-]{1,38}[a-z0-9]'
+  DomainName:
+    Type: String
+    Default: ''
+  ProductionAliasName:
+    Description: Supply the discovered ENVIRONMENT alias name with the optional hostname.
+    Type: String
+    Default: ''
+    AllowedPattern: '(|[a-z0-9][a-z0-9-]*[a-z0-9])'
+Rules:
+  RequireAlias:
+    RuleCondition: !Not [!Equals [!Ref DomainName, '']]
+    Assertions:
+      - Assert: !Not [!Equals [!Ref ProductionAliasName, '']]
+        AssertDescription: Discover the production environment alias before attaching DNS.
+Conditions:
+  AttachDomain: !Not [!Equals [!Ref DomainName, '']]
+Resources:
+  ProductionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: amplifygen3.amazonaws.com}
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+                aws:SourceArn: !Sub arn:${AWS::Partition}:amplifygen3:${AWS::Region}:${AWS::AccountId}:app/${AppName}/environment/production
+  PreviewRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: amplifygen3.amazonaws.com}
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+                aws:SourceArn: !Sub arn:${AWS::Partition}:amplifygen3:${AWS::Region}:${AWS::AccountId}:app/${AppName}/environment/preview
+  Reader:
+    Type: AWS::AmplifyGen3::App
+    Properties:
+      AppName: !Ref AppName
+      Web:
+        BuildConfig:
+          InstallCommand: 'false'
+          BuildCommand: 'false'
+          OutputDirectory: dist
+          RootDirectory: '.'
+      ProductionEnvironment:
+        EnvironmentRoleArn: !GetAtt ProductionRole.Arn
+        EnvironmentRolePermissionMode: SCOPED
+        Web:
+          EnvironmentAliasConfig: {RoutingMode: MANUAL}
+          SkewProtectionConfig: {Status: DISABLED}
+      PreviewEnvironment:
+        EnvironmentRoleArn: !GetAtt PreviewRole.Arn
+        EnvironmentRolePermissionMode: SCOPED
+        Web:
+          EnvironmentAliasConfig: {RoutingMode: MANUAL}
+          SkewProtectionConfig: {Status: DISABLED}
+  ReaderDomain:
+    Type: AWS::AmplifyGen3::DomainAssociation
+    Condition: AttachDomain
+    DependsOn: Reader
+    Properties:
+      AppName: !Ref AppName
+      DomainName: !Ref DomainName
+      DnsManagementType: MANUAL
+      Routing:
+        Alias:
+          AliasArn: !Sub arn:${AWS::Partition}:amplifygen3:${AWS::Region}:${AWS::AccountId}:app/${AppName}/environment/production/alias/${ProductionAliasName}
+Outputs:
+  Production:
+    Value: !GetAtt Reader.ProductionEnvironment.EnvironmentArn
+  Preview:
+    Value: !GetAtt Reader.PreviewEnvironment.EnvironmentArn
