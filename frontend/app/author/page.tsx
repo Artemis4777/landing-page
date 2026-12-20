@@ -74,7 +74,8 @@ export default function AuthorPage() {
         if (cause instanceof AuthorRequestError && [401, 403].includes(cause.status)) {
           setError("This session no longer has access. Sign in again.");
         } else {
-          setError("Could not load the private editor. Reload the page to retry.");
+          setError(cause instanceof AuthorRequestError && cause.status === 503
+            ? cause.message : "Could not load the private editor. Reload the page to retry.");
         }
       }
     }
@@ -129,6 +130,7 @@ export default function AuthorPage() {
     if (!selected || !window.confirm("Delete this post permanently?")) return;
     setBusy(true);
     setError(null);
+    setNotice(null);
     try {
       const token = await requireAuthorToken();
       await deleteAuthorPost(token, selected);
