@@ -100,6 +100,8 @@ def test_hosted_entry_points(blog, monkeypatch, capsys, tmp_path):  # noqa: F811
                 "ZipUpload": {"Digest": kwargs["headers"]["x-amz-checksum-sha256"]},
             }
             return SimpleNamespace(status=200)
+        if "unavailable" in failures:
+            return SimpleNamespace(status=503)
         parts = urlsplit(target)
         active = alias.get("RoutingConfig", [{}])[0].get("DeploymentId", "none")
         if parts.hostname not in ("reader.invalid", active + ".invalid"):
@@ -332,6 +334,85 @@ def test_hosted_entry_points(blog, monkeypatch, capsys, tmp_path):  # noqa: F811
     assert api.post(url(live, "/unpublish")).status_code == 200
     assert execute(automatic=True) == "confirmed"
     assert read().status == 404
+
+    def next_check():
+        body = queue.send_message.call_args.kwargs["MessageBody"]
+        return execute(automatic=True, record={"eventSource": "aws:sqs", "body": body})
+
+    def head():
+        return table.get_item(Key=runner.site.HEAD, ConsistentRead=True)["Item"]
+
+    def interrupt_barrier(committed):
+        resources = runner.resources
+        update = table.update_item
+
+        def interrupt(**kwargs):
+            if kwargs["ExpressionAttributeValues"].get(":yes"):
+                if committed:
+                    update(**kwargs)
+                raise TimeoutError
+            return update(**kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(runner, "resources", lambda: (table, resources()[1]))
+            patch.setattr(table, "update_item", interrupt)
+            assert execute(automatic=True) == "pending"
+
+    # Failed before commit. No fallback status write may invent a barrier.
+    live = api.post(url(api.get(PATH).json()[0], "/publish")).json()
+    count = client.update_alias_routing.call_count
+    interrupt_barrier(False)
+    assert "promoting" not in head() and not head()["journal"].get("promoting")
+    assert client.update_alias_routing.call_count == count
+    deployments = len(history)
+    assert next_check() == "confirmed"
+    assert len(history) == deployments
+    assert client.update_alias_routing.call_count == count + 1
+
+    # A withdrawal retries the same deployment and observes a switch whose
+    # follow-up read timed out. Neither retry sends a second switch.
+    hidden = api.post(url(live, "/unpublish")).json()
+    client.get_deployment.side_effect = TimeoutError
+    assert execute(automatic=True) == "pending"
+    client.get_deployment.side_effect = None
+    deployments = len(history)
+
+    def slow_read(**kwargs):
+        promote(**kwargs)
+        client.get_alias.side_effect = TimeoutError
+
+    client.update_alias_routing.side_effect = slow_read
+    assert next_check() == "pending"
+    assert head()["promoting"] and head()["journal"]["promoting"]
+    assert api.post(url(hidden, "/publish")).status_code == 409
+    client.get_alias.side_effect = None
+    client.update_alias_routing.side_effect = promote
+    assert next_check() == "confirmed"
+    assert len(history) == deployments and read().status == 404
+    assert client.update_alias_routing.call_count == count + 2
+
+    # Lasting probe outage spends the normal budget and stops.
+    live = api.post(url(hidden, "/publish")).json()
+    failures.add("unavailable")
+    with monkeypatch.context() as patch:
+        patch.setattr(runner, "MAX_ATTEMPTS", 2)
+        assert execute(automatic=True) == "pending"
+        assert next_check() == "exhausted"
+        assert next_check() == "idle"
+    assert head()["state"] == "error" and head()["attempts"] == 2
+    failures.clear()
+
+    # Lost acknowledgement after commit. A read-back cannot authorize a
+    # switch, even though this stub knows no request was sent.
+    hidden = api.post(url(live, "/unpublish")).json()
+    interrupt_barrier(True)
+    route = head()["journal"]["promoting"]
+    assert route and head()["promoting"]
+    with pytest.raises(RuntimeError, match="unconfirmed"):
+        next_check()
+    assert head()["promoting"] and head()["journal"]["promoting"] == route
+    assert api.post(url(hidden, "/publish")).status_code == 409
+    assert client.update_alias_routing.call_count == count + 2
 
     model = botocore.session.get_session().get_service_model("amplifygen3")
     operations = {xform_name(k): k for k in model.operation_names}
