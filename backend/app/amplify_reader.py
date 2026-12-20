@@ -7,6 +7,13 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import urllib3
+from botocore.exceptions import (
+    ClientError,
+    ConnectionClosedError,
+    EndpointConnectionError,
+    ReadTimeoutError,
+    ConnectTimeoutError,
+)
 
 from app import static_site as site
 from app.reader_artifact import artifact
@@ -19,6 +26,29 @@ class Pending(RuntimeError):
 
 class Building(Pending):
     """The provider reports work in progress."""
+
+
+class TransientRead(Pending):
+    """Observation unavailable. No safety check has passed."""
+
+
+def observe(method, *args, **kwargs):
+    """Only wrap reads. A timed-out mutation may already have succeeded."""
+    try:
+        return method(*args, **kwargs)
+    except ClientError as exc:
+        status = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+        code = exc.response["Error"]["Code"]
+        if status not in (429, 500, 502, 503, 504) and code not in (
+            "Throttling", "ThrottlingException", "ProvisionedThroughputExceededException",
+        ):
+            raise
+        raise TransientRead("Read unavailable") from exc
+    except (
+        TimeoutError, ConnectTimeoutError, ReadTimeoutError, ConnectionClosedError,
+        EndpointConnectionError, urllib3.exceptions.TimeoutError, urllib3.exceptions.ProtocolError,
+    ) as exc:
+        raise TransientRead("Read unavailable") from exc
 
 
 def require(ok, message):
@@ -60,7 +90,7 @@ class Reader:
             self.client.meta.config.retries.get("total_max_attempts") == 1,
             "Disable implicit SDK write retries",
         )
-        app = self.client.get_app(AppName=self.app)
+        app = observe(self.client.get_app, AppName=self.app)
         require(
             app["AppName"] == self.app
             and not app.get("SourceConfig")
@@ -74,7 +104,7 @@ class Reader:
                 "Expected pinned reader and team",
             )
             self.alias()
-        provider = self.client.get_identity_provider_config(AppName=self.app)
+        provider = observe(self.client.get_identity_provider_config, AppName=self.app)
         team = provider["IdentityProviderConfig"].get("IamIdentityCenter", {})
         require(
             provider["AppName"] == self.app
@@ -92,8 +122,8 @@ class Reader:
             ("preview", "ALL_DEPLOYMENTS"),
         ):
             target = dict(self.target, EnvironmentName=name)
-            env = self.client.get_environment(**target)
-            gate = self.client.get_access_control(**target)
+            env = observe(self.client.get_environment, **target)
+            gate = observe(self.client.get_access_control, **target)
             web = env["Web"]
             require(
                 env.items() >= target.items()
@@ -130,7 +160,7 @@ class Reader:
         options = {}
         while True:
             target = {"AppName": self.app} if app_only else self.target
-            page = method(**target, **options)
+            page = observe(method, **target, **options)
             yield from page[key]
             if not page.get("NextToken"):
                 return
@@ -142,7 +172,7 @@ class Reader:
             len(aliases) == 1 and aliases[0]["Type"] == "ENVIRONMENT",
             "Expected one production environment alias",
         )
-        alias = self.client.get_alias(**self.target, AliasName=aliases[0]["AliasName"])
+        alias = observe(self.client.get_alias, **self.target, AliasName=aliases[0]["AliasName"])
         require(
             alias["Type"] == "ENVIRONMENT"
             and alias["AliasArn"]
@@ -195,10 +225,11 @@ class Reader:
             state = json.loads(path.read_text()) if path.exists() else {}
 
             def save(**changes):
-                state.update(changes)
+                candidate = {**state, **changes}
                 temp = path.with_suffix(".tmp")
-                temp.write_text(json.dumps(state))
+                temp.write_text(json.dumps(candidate))
                 temp.replace(path)
+                state.update(changes)
 
             return self.deliver(directory, release_id, state, save, eligible)
 
@@ -255,7 +286,7 @@ class Reader:
                     self.preflight()
                     eligible()
                     self.upload(ticket["ZipUpload"]["UploadUrl"], data, digest)
-                remote = self.client.get_source_upload(SourceUploadId=state["source"])
+                remote = observe(self.client.get_source_upload, SourceUploadId=state["source"])
                 require(
                     remote["SourceUploadId"] == state["source"]
                     and remote["ZipUpload"]["Digest"] == digest
@@ -277,7 +308,7 @@ class Reader:
                 )
                 save(deployment=result["DeploymentId"])
 
-        deployment = self.client.get_deployment(
+        deployment = observe(self.client.get_deployment,
             **self.target, DeploymentId=state["deployment"]
         )
         require(

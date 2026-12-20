@@ -16,8 +16,12 @@ from boto3.dynamodb.conditions import Key
 from botocore.config import Config
 
 from app import static_site as site
-from app.amplify_reader import Building, Reader, require
+from app.amplify_reader import Building, Reader, TransientRead, observe, require
 from app.reader_edges import EdgeChecks
+
+
+class JournalFailure(RuntimeError):
+    """Stop this attempt before any dependent side effect."""
 
 
 def run(table, reader, expected=None, *, renew_upload=False, retry_failed=False):
@@ -33,7 +37,7 @@ def run(table, reader, expected=None, *, renew_upload=False, retry_failed=False)
     state = job.get("journal", {})
 
     def eligible():
-        current = head()
+        current = observe(head)
         require(
             current.get("release_id") == release and current["revision"] == revision,
             "Superseded attempt",
@@ -41,29 +45,33 @@ def run(table, reader, expected=None, *, renew_upload=False, retry_failed=False)
 
     def save_status(status, **changes):
         nonlocal revision
-        state.update(changes)
+        candidate = {**state, **changes}
         # Only one worker can win the transition to promoting. No lease
         # expiry can authorize a second request while the first is in flight.
-        barrier = "SET promoting = :yes," if state.get("promoting") else "SET"
-        remove = "" if state.get("promoting") else " REMOVE promoting"
+        barrier = "SET promoting = :yes," if candidate.get("promoting") else "SET"
+        remove = "" if candidate.get("promoting") else " REMOVE promoting"
         values = {
             ":id": release,
             ":old": revision,
             ":new": revision + 1,
-            ":journal": state,
+            ":journal": candidate,
             ":status": status,
         }
-        if state.get("promoting"):
+        if candidate.get("promoting"):
             values[":yes"] = True
-        table.update_item(
-            Key=site.HEAD,
-            ConditionExpression="release_id = :id AND #r = :old",
-            UpdateExpression=barrier
-            + " #r = :new, #j = :journal, #s = :status"
-            + remove,
-            ExpressionAttributeNames={"#s": "state", "#r": "revision", "#j": "journal"},
-            ExpressionAttributeValues=values,
-        )
+        try:
+            table.update_item(
+                Key=site.HEAD,
+                ConditionExpression="release_id = :id AND #r = :old",
+                UpdateExpression=barrier
+                + " #r = :new, #j = :journal, #s = :status"
+                + remove,
+                ExpressionAttributeNames={"#s": "state", "#r": "revision", "#j": "journal"},
+                ExpressionAttributeValues=values,
+            )
+        except Exception as exc:
+            raise JournalFailure from exc
+        state.update(changes)
         revision += 1
 
     def save(**changes):
@@ -102,12 +110,13 @@ def run(table, reader, expected=None, *, renew_upload=False, retry_failed=False)
         with TemporaryDirectory() as tmp:
             directory = Path(tmp) / "release-current"
             directory.mkdir()
-            site._render(site._snapshot(table, "", None), directory)
+            site._render(observe(site._snapshot, table, "", None), directory)
 
             def rows(pk):
                 options = {}
                 while True:
-                    page = table.query(
+                    page = observe(
+                        table.query,
                         KeyConditionExpression=Key("PK").eq(pk),
                         ConsistentRead=True,
                         **options,
@@ -143,8 +152,19 @@ def run(table, reader, expected=None, *, renew_upload=False, retry_failed=False)
             eligible()
             reader.deliver(directory, release, state, save, eligible)
             return "confirmed"
-    except Building:
-        save_status("pending")
+    except JournalFailure:
+        # A matching revision could also belong to a competing worker.
+        # Never infer ownership or send a switch from a read-back.
+        current = head()
+        require(current.get("release_id") == release, "Superseded release")
+        if current["state"] == "confirmed":
+            return "confirmed"
+        if current["state"] != "pending":
+            raise
+        return "pending"
+    except (Building, TransientRead):
+        if job["state"] != "pending":
+            save_status("pending")
         return "pending"
     except Exception:
         # A stale worker cannot overwrite a newer journal or its status.
@@ -161,7 +181,8 @@ def observer(arn, request):
             re.fullmatch(r"https://[a-z0-9.-]+(?:/[a-zA-Z0-9./_-]*)?", url),
             "Invalid probe URL",
         )
-        return request(
+        result = observe(
+            request,
             "GET",
             url,
             redirect=False,
@@ -169,6 +190,10 @@ def observer(arn, request):
             timeout=10,
             headers={"Accept-Encoding": "identity"},
         )
+
+        if result.status in (408, 429, 500, 502, 503, 504):
+            raise TransientRead("Probe unavailable")
+        return result
 
     def challenged(url):
         result = get(url)

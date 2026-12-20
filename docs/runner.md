@@ -24,7 +24,10 @@ and a 24-hour maximum age bound replay. Throttling can delay newer records.
 The stream expires after 24 hours. Check the durable head after outages,
 mapping changes or discarded records. Re-enabling may require manual recovery.
 
-Only a queued or building deployment needs another check. The worker sends
+Queued or building deployments and transient read failures (such as a
+provider timeout or a 503 probe) use the same bounded retries. Each attempt
+rechecks safety conditions. Unexpected content, identity or routing and
+unconfirmed external writes still stop automatic work. The worker sends
 the release ID and next step to a private standard queue with a 90-second
 delay, then checkpoints the step. Both mappings share one reserved execution
 slot and one-record batches. Verify at least 101 unreserved concurrency units.
@@ -135,7 +138,7 @@ promotion, native rollback and out-of-band gate changes.
 ## Recovery
 
 - Exit 0 means idle or confirmed. Repeating a confirmed ID is a no-op.
-  Exit 2 means a queued or in-progress deployment. Wait and repeat the same
+  Exit 2 means work remains pending. Wait and repeat the same
   command. Other failures exit nonzero. Check the current ID, journal,
   deployment history and alias before retrying. If status writes failed,
   the editor may still show pending. Never log credentials or upload URLs.
@@ -146,6 +149,11 @@ promotion, native rollback and out-of-band gate changes.
   ID. For a proven FAILED, EXPIRED or CANCELLED deployment before promotion,
   use --retry-failed with the explicit ID. A missing or ambiguous deployment
   creation must be investigated. Do not guess its ID.
+- If a journal update fails during delivery, the worker stops the attempt
+  and strongly rereads the head. Pending work resumes from durable state.
+  A missing barrier allows a fresh conditional claim. A committed barrier
+  permits observation only, even when the acknowledgement was lost before
+  the switch could be sent. If the read fails, rely on source redelivery.
 - On a lost routing response, repeat the same ID. The runner observes the
   alias without resending the switch. If the target never appears, including
   a crash before sending, stop. Freeze writers and obtain provider evidence
