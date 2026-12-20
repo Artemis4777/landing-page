@@ -151,6 +151,19 @@ def test_static_publication(blog, monkeypatch, tmp_path):
     assert output() == first
     assert all(b"private-73628" not in data and b"Secret" not in data for data in output().values())
 
+    # Serve the generated release with no application server on the read path.
+    from functools import partial
+    from http.server import HTTPServer, SimpleHTTPRequestHandler
+    from threading import Thread
+    from urllib.request import urlopen
+
+    with HTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=current)) as server:
+        worker = Thread(target=server.handle_request, daemon=True)
+        worker.start()
+        with urlopen(f"http://127.0.0.1:{server.server_port}/blog/first/", timeout=5) as page:
+            assert page.read() == first[slug]
+        worker.join(timeout=5)
+
     def fail(posts, directory):
         (directory / "index.html").write_text("incomplete")
         raise OSError
@@ -229,3 +242,48 @@ def test_recover_committed_switch_and_reject_stale_jobs(blog, monkeypatch, tmp_p
         site.activate(table, second)
     assert titles.read_text() == ""
     assert api.get(PUBLIC + "/first").status_code == 404
+
+
+def test_direct_editor_ingress(blog, monkeypatch):
+    import json
+    import time
+    from types import SimpleNamespace
+
+    import jwt
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    from app import auth
+    from app.handler import handler
+
+    api, _ = blog
+    app.dependency_overrides.pop(require_author)
+    monkeypatch.setenv("PRIVATE_EDITOR", "true")
+    monkeypatch.setenv("COGNITO_REGION", "us-east-1")
+    monkeypatch.setenv("COGNITO_USER_POOL_ID", "us-east-1_Fixture")
+    monkeypatch.setenv("COGNITO_APP_CLIENT_ID", "fixture")
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    keys = SimpleNamespace(get_signing_key_from_jwt=lambda token: SimpleNamespace(key=key.public_key()))
+    monkeypatch.setattr(auth, "get_jwks_client", lambda: keys)
+
+    def invoke(**changes):
+        claims = {
+            "iss": "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_Fixture",
+            "token_use": "access", "client_id": "fixture", "sub": "author",
+            "exp": int(time.time()) + 60, "cognito:groups": ["Authors"], **changes,
+        }
+        token = jwt.encode(claims, key, algorithm="RS256")
+        return handler({
+            "version": "2.0", "rawPath": PATH, "rawQueryString": "",
+            "requestContext": {"http": {"method": "POST", "path": PATH, "sourceIp": "0.0.0.0"}},
+            "headers": {"authorization": f"Bearer {token}", "content-type": "application/json"},
+            "body": json.dumps(NEW), "isBase64Encoded": False,
+        }, None)
+
+    for invalid in ({"token_use": "id"}, {"client_id": "other"}, {"iss": "other"}, {"exp": 1}):
+        assert invoke(**invalid)["statusCode"] == 401
+    for groups in (["Other"], "NotAuthors"):
+        assert invoke(**{"cognito:groups": groups})["statusCode"] == 403
+    result = invoke()
+    assert result["statusCode"] in (200, 201)
+    assert json.loads(result["body"])["status"] == "draft"
+    assert api.get(PUBLIC).json() == []

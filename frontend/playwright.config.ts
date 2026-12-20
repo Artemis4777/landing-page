@@ -10,8 +10,7 @@ export default defineConfig({
     command: "npm run dev -- --hostname 127.0.0.1 --port 3215",
     url: "http://127.0.0.1:3215/author/sign-in",
     env: {
-      // All calls to these fixture endpoints are intercepted by the tests.
-      NEXT_PUBLIC_API_URL: "https://blog-api.example.test",
+      // Cognito and same-origin post calls use Playwright fixtures.
       NEXT_PUBLIC_LOCAL_AUTHOR_MODE: "false",
       NEXT_PUBLIC_COGNITO_USER_POOL_ID: "us-east-1_TestPool",
       NEXT_PUBLIC_COGNITO_CLIENT_ID: "testauthorclient",

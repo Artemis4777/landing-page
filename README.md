@@ -9,12 +9,12 @@ The project is under development. The frontend now has a personal landing page, 
 - Next.js frontend for the public site and private authoring area.
 - FastAPI backend for application behavior and the content API.
 - DynamoDB on-demand for posts and metadata; S3 for images.
-- API Gateway + Lambda for the FastAPI API, with Cognito for private author sign-in.
+- Direct Lambda invocation from the private editor, with Cognito for private author sign-in.
 - AWS for hosting and managed infrastructure, provisioned with CloudFormation.
 - Markdown as the initial post format; image upload is part of the MVP.
 - Drafts stay private. Posts become public only when explicitly published.
 
-The [public reader rehearsal](docs/amplify-reader.md) targets prebuilt static pages on Amplify Gen 3. Local publishing remains separate from hosted delivery. AWS staging and private editor hosting are pending.
+The [public reader rehearsal](docs/amplify-reader.md) targets prebuilt static pages on Amplify Gen 3. Local publishing remains separate from hosted delivery. See the [private editor rehearsal](docs/private-editor.md) for the separate gated app. AWS staging remains pending.
 
 The backend CloudFormation templates and initial deployment steps are in [infra/README.md](infra/README.md). The AWS stacks have not been deployed.
 

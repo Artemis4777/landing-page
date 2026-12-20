@@ -14,8 +14,8 @@ Build a personal landing page and blog that makes writing and publishing posts a
 
 - The frontend has a personal landing page, public blog listing, individual post pages, safe Markdown rendering, a local mock sign-in page, and a Markdown author editor with preview and publish controls. Production Cognito sign-in remains.
 - The backend is a FastAPI application with public published-post reads, Cognito-protected author post routes, Pydantic response schemas, and a Mangum Lambda handler.
-- The API is wired for DynamoDB, and a local DynamoDB service/table initializer is included. Local mock author sign-in is enabled only when explicitly configured with a loopback DynamoDB endpoint. Backend CloudFormation templates include private S3 image storage and CloudFront delivery; the stacks have not been deployed. Image insertion remains.
-- The frontend uses Next.js 16.5.1. The hosting choice remains open, so the frontend can be adjusted if needed.
+- The API is wired for DynamoDB, and a local DynamoDB service/table initializer is included. Local mock author sign-in is enabled only when explicitly configured with a loopback DynamoDB endpoint. The text-only Lambda stack has no public ingress or image resources. No stacks have been deployed. Image insertion remains.
+- The frontend uses Next.js 16.5.1. See the [private editor rehearsal](private-editor.md) for the Gen 3 split.
 
 ## Settled decisions
 
@@ -32,12 +32,12 @@ Build a personal landing page and blog that makes writing and publishing posts a
 
 ## Working architecture
 
-- **Frontend:** Next.js for the public landing/blog pages and private authoring UI.
+- **Frontend:** Static public reader and separate gated Next.js editor on Amplify Gen 3 Basic.
 - **API:** FastAPI is the application boundary for reading published content and managing author content.
 - **Database:** Amazon DynamoDB on-demand.
 - **Authentication:** Amazon Cognito, configured for a private author account rather than public registration.
 - **Images:** Private Amazon S3 bucket with short-lived upload forms and CloudFront delivery.
-- **Compute/API:** API Gateway + AWS Lambda, running the FastAPI application through Mangum.
+- **Compute/API:** Same-origin editor routes invoke a private FastAPI Lambda through Mangum.
 
 ### DynamoDB access patterns
 
@@ -71,7 +71,7 @@ Open the first implementation PR once a clean local setup supports the core writ
 
 ### 1. Finish the product and hosting decisions
 
-- [ ] Choose the frontend rendering/hosting model: hybrid Next.js on Amplify, static SPA on S3 + CloudFront, or static generation with automated rebuild.
+- [x] Choose separate static reader and private editor apps.
 - [ ] Choose AWS region and review expected baseline cost and recovery needs for DynamoDB, Lambda, S3, and hosting.
 - [ ] Choose Cognito sign-in flow for the single author account.
 - [ ] Decide the Markdown editor experience: preview, formatting shortcuts, and image insertion behavior.
@@ -108,7 +108,7 @@ Open the first implementation PR once a clean local setup supports the core writ
 
 ### 5. Provision and deploy AWS resources
 
-- [x] Draft CloudFormation for ECR, DynamoDB, API Gateway/Lambda, Cognito, private S3, image CloudFront, logs, and backups.
+- [x] Draft CloudFormation for ECR, DynamoDB, private Lambda, Cognito, logs, backups and separate hosting apps.
 - [ ] Add CloudFormation for the selected frontend host, custom domain, and DNS.
 - [ ] Set up separate development and production configuration without committing secrets.
 - [ ] Deploy and verify public/private access rules.
