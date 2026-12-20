@@ -122,3 +122,55 @@ def test_stale_indexes_cannot_resurrect_withdrawn_text(blog, monkeypatch):
     monkeypatch.setattr(table, "query", lambda **kwargs: {"Items": [live]})
     assert api.get(PUBLIC).json() == []
     assert api.get(PUBLIC + "/first").status_code == 404
+
+
+def test_static_publication(blog, monkeypatch, tmp_path):
+    from app import static_site
+
+    if not (static_site.BACKEND.parent / "frontend/node_modules/tsx").exists():
+        pytest.skip("Install frontend dependencies for the local static integration test")
+    api, _ = blog
+    monkeypatch.setenv("LOCAL_AUTHOR_MODE", "true")
+    monkeypatch.setenv("DYNAMODB_ENDPOINT_URL", "http://127.0.0.1:8001")
+    monkeypatch.setenv("LOCAL_STATIC_SITE", "true")
+    monkeypatch.setattr(static_site, "ROOT", tmp_path)
+    current = tmp_path / "current"
+
+    def output():
+        return {p.relative_to(current).as_posix(): p.read_bytes() for p in current.rglob("*") if p.is_file()}
+
+    draft = api.post(PATH, json=OLD).json()
+    assert not current.exists()
+    live = api.post(url(draft, "/publish")).json()
+    first = output()
+    slug = "blog/first/index.html"
+    assert b"First" in first["blog/index.html"]
+    assert b"Old text" in first[slug]
+    edit = dict(NEW, body_markdown="**private-73628**")
+    saved = api.put(url(live), json=edit).json()
+    assert output() == first
+    assert all(b"private-73628" not in data and b"Secret" not in data for data in output().values())
+
+    def fail(posts, directory):
+        (directory / "index.html").write_text("incomplete")
+        raise OSError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(static_site, "_render", fail)
+        assert api.post(url(saved, "/publish")).status_code == 503
+    assert output() == first
+    assert api.get(PUBLIC + "/first").json()["title"] == OLD["title"]
+    promoted = api.post(url(saved, "/publish")).json()
+    second = output()
+    assert b"Secret title" in second["blog/index.html"]
+    assert b"<title>Secret title" in second[slug]
+    assert b'name="description" content="Secret excerpt"' in second[slug]
+    assert b"<strong>private-73628</strong>" in second[slug]
+
+    hidden = api.post(url(promoted, "/unpublish")).json()
+    assert slug not in output()
+    assert all(b"private-73628" not in data and b"Secret" not in data for data in output().values())
+    live = api.post(url(hidden, "/publish")).json()
+    assert api.delete(url(live)).status_code == 204
+    assert slug not in output()
+    assert b"Secret" not in output()["blog/index.html"]
