@@ -27,6 +27,7 @@ async function authorRequest<T>(path: string, token: string, init: RequestInit =
   const response = await fetch(`${AUTHOR_API_URL}${path}`, {
     ...init,
     cache: "no-store",
+    redirect: "error",
     headers: {
       Authorization: `Bearer ${token}`,
       ...(init.body ? { "Content-Type": "application/json" } : {}),

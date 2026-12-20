@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
 const cognito = "https://cognito-idp.us-east-1.amazonaws.com/**";
-const api = "https://blog-api.example.test";
+const api = "http://127.0.0.1:3215";
 const email = "author@example.test";
 const password = "Temporary!123";
 const newPassword = "NewPassword!123";
@@ -73,7 +73,7 @@ test("temporary password, draft privacy, publish and unpublish, and tab sign-out
   let post: { version: string; status: string; slug_locked: boolean } | null = null;
   let live: Record<string, string> | null = null;
   const writes: string[] = [];
-  await page.route(`${api}/**`, async (route) => {
+  await page.route(`${api}/api/**`, async (route) => {
     const req = route.request();
     if (req.method() === "OPTIONS") return route.fulfill({ status: 204, headers: cors });
     const path = new URL(req.url()).pathname;

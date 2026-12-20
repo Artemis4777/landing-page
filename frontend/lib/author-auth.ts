@@ -7,7 +7,7 @@ const apiUrl = process.env.NEXT_PUBLIC_API_URL;
 const poolId = process.env.NEXT_PUBLIC_COGNITO_USER_POOL_ID;
 const clientId = process.env.NEXT_PUBLIC_COGNITO_CLIENT_ID;
 
-export const AUTHOR_API_URL = (apiUrl ?? "http://localhost:8000").replace(/\/$/, "");
+export const AUTHOR_API_URL = poolId && clientId ? "" : (apiUrl ?? "http://localhost:8000").replace(/\/$/, "");
 
 function isLoopbackHttp(value: string) {
   try {
@@ -18,17 +18,9 @@ function isLoopbackHttp(value: string) {
   }
 }
 
-function isHttps(value: string | undefined) {
-  try {
-    return Boolean(value && new URL(value).protocol === "https:");
-  } catch {
-    return false;
-  }
-}
-
 const localMode =
   process.env.NEXT_PUBLIC_LOCAL_AUTHOR_MODE === "true" && isLoopbackHttp(AUTHOR_API_URL);
-const cognitoConfigured = Boolean(poolId && clientId && isHttps(apiUrl));
+const cognitoConfigured = Boolean(poolId && clientId);
 
 export const authorAuthMode = cognitoConfigured ? "cognito" : localMode && !poolId && !clientId ? "local" : "unconfigured";
 

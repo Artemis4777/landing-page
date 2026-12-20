@@ -13,7 +13,7 @@ bearer_scheme = HTTPBearer(auto_error=False)
 
 
 def local_author_mode_enabled() -> bool:
-    if os.getenv("LOCAL_AUTHOR_MODE", "").lower() != "true":
+    if os.getenv("PRIVATE_EDITOR") == "true" or os.getenv("LOCAL_AUTHOR_MODE", "").lower() != "true":
         return False
     endpoint = urlparse(os.getenv("DYNAMODB_ENDPOINT_URL", ""))
     return endpoint.scheme in {"http", "https"} and endpoint.hostname in {
@@ -69,7 +69,7 @@ def require_author(
             signing_key.key,
             algorithms=["RS256"],
             issuer=issuer,
-            options={"verify_aud": False},
+            options={"verify_aud": False, "require": ["exp", "sub"]},
         )
     except (jwt.PyJWTError, jwt.PyJWKClientError) as exc:
         raise HTTPException(
@@ -85,7 +85,8 @@ def require_author(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    if "Authors" not in claims.get("cognito:groups", []):
+    groups = claims.get("cognito:groups")
+    if not isinstance(groups, list) or "Authors" not in groups:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Author access is required.")
 
     return claims

@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 from uuid import uuid4
@@ -7,12 +8,13 @@ from botocore.exceptions import ClientError
 from fastapi import APIRouter, Depends, HTTPException, status
 
 from app.auth import require_author
-from app.routes.posts import get_posts_table
+from app.routes.posts import consistent_posts
 from app.schemas.author_posts import AuthorPost, PostDraftInput
+from app.static_site import stage_publication
 
 router = APIRouter(prefix="/api/author/posts", tags=["author posts"])
 AuthorIdentity = Annotated[dict[str, Any], Depends(require_author)]
-PostsTable = Annotated[Any, Depends(get_posts_table)]
+PostsTable = Annotated[Any, Depends(consistent_posts)]
 
 
 def _now() -> str:
@@ -59,7 +61,8 @@ def _current(table: Any, post_id: str, version: str) -> tuple[dict, AuthorPost]:
     return result
 
 
-def _commit(table: Any, post_id: str, version: str | None, post: dict | None, draft: dict | None) -> None:
+def _commit(table: Any, post_id: str, version: str | None, post: dict | None, draft: dict | None,
+            publication: list) -> None:
     # One atomic replacement. Conditional writes also reject retries against a
     # newer version, including a publish retried after a subsequent unpublish.
     key = {"PK": f"POST#{post_id}", "SK": "POST"}
@@ -87,6 +90,7 @@ def _commit(table: Any, post_id: str, version: str | None, post: dict | None, dr
             TransactItems=[
                 write(key, post, condition),
                 write({**key, "SK": "DRAFT"}, draft, {}),
+                *publication,
             ]
         )
     except ClientError as exc:
@@ -142,7 +146,8 @@ def _save(
                 post.pop(field, None)
         post["draft_version"] = revision
         draft = {"version": revision, "content": content}
-    _commit(table, post_id, version, post, draft)
+    with (stage_publication(table, post_id, post) if action != "save" else nullcontext([])) as publication:
+        _commit(table, post_id, version, post, draft, publication)
     return AuthorPost(
         **{**post, **content}, has_private_changes=draft is not None and post["status"] == "published"
     )
@@ -197,5 +202,6 @@ def unpublish_post(
 
 @router.delete("/{post_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_post(post_id: str, version: str, table: PostsTable, _author: AuthorIdentity) -> None:
-    _current(table, post_id, version)
-    _commit(table, post_id, version, None, None)
+    post, _ = _current(table, post_id, version)
+    with (stage_publication(table, post_id, None) if post["status"] == "published" else nullcontext([])) as publication:
+        _commit(table, post_id, version, None, None, publication)

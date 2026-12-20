@@ -32,7 +32,8 @@ app.add_middleware(
 app.include_router(posts_router)
 app.include_router(auth_router)
 app.include_router(author_posts_router)
-app.include_router(author_images_router)
+if os.getenv("PRIVATE_EDITOR") != "true":
+    app.include_router(author_images_router)
 
 
 @app.get("/", response_model=HealthResponse)

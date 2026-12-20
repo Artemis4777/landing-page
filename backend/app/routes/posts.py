@@ -8,6 +8,7 @@ from boto3.dynamodb.conditions import Key
 from botocore.exceptions import ClientError
 from fastapi import APIRouter, Depends, HTTPException, Query
 
+from app.static_site import publication_status, site_lock
 from app.schemas.posts import PublishedPost, PublishedPostSummary
 
 router = APIRouter(prefix="/api/posts", tags=["posts"])
@@ -22,6 +23,17 @@ def get_posts_table() -> Any:
     endpoint_url = os.getenv("DYNAMODB_ENDPOINT_URL")
     dynamodb = boto3.resource("dynamodb", endpoint_url=endpoint_url or None)
     return dynamodb.Table(table_name)
+
+
+def consistent_posts(table: Annotated[Any, Depends(get_posts_table)]):
+    if os.getenv("LOCAL_STATIC_SITE") != "true":
+        yield table
+        return
+    with site_lock():
+        status = publication_status(table)
+        if status["state"] == "pending":
+            raise HTTPException(503, "Site switch pending. Recover the local release and reload.")
+        yield table
 
 
 def _published(table: Any, candidate: dict) -> dict | None:
@@ -47,7 +59,7 @@ def _summary(item: dict[str, Any]) -> PublishedPostSummary:
 
 @router.get("", response_model=list[PublishedPostSummary])
 def list_published_posts(
-    table: Annotated[Any, Depends(get_posts_table)],
+    table: Annotated[Any, Depends(consistent_posts)],
     limit: Annotated[int, Query(ge=1, le=50)] = 20,
 ) -> list[PublishedPostSummary]:
     try:
@@ -70,7 +82,7 @@ def list_published_posts(
 @router.get("/{slug}", response_model=PublishedPost)
 def get_published_post(
     slug: str,
-    table: Annotated[Any, Depends(get_posts_table)],
+    table: Annotated[Any, Depends(consistent_posts)],
 ) -> PublishedPost:
     try:
         response = table.query(
