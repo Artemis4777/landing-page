@@ -1,0 +1,29 @@
+name: One-off publishing runner build check
+on:
+  push:
+    branches: ['bill/check-runner-image-9855865']
+permissions:
+  contents: read
+jobs:
+  clean-build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out exact public source revision without credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone --no-checkout https://github.com/Artemis4777/landing-page.git source
+          cd source
+          git checkout --detach 985586503a24b9f428f67e8442cfca0b22017e61
+          test "$(git rev-parse HEAD)" = "985586503a24b9f428f67e8442cfca0b22017e61"
+          echo "Building tracked source revision $(git rev-parse HEAD)"
+      - name: Standard image build and read-only offline smoke
+        working-directory: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          df -h .
+          docker version
+          docker buildx version
+          bash backend/scripts/check_runner_image.sh 985586503a24b9f428f67e8442cfca0b22017e61
