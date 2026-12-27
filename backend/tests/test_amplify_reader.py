@@ -146,7 +146,7 @@ def test_current_and_historical_urls(tmp_path):
     def fetch(url):
         if url in stale:
             return 200, b"withdrawn"
-        if "/blog/first" in url:
+        if "/blog/first" in url or url.endswith("/resume.pdf"):
             return 404, b""
         return 200, b"new"
 
@@ -174,6 +174,8 @@ def test_current_and_historical_urls(tmp_path):
     assert not serving()
     stale.remove(old)
     assert serving()
+    stale.add(public + "/resume.pdf")
+    assert not serving()
 
 
 def provider():

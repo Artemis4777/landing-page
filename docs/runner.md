@@ -62,7 +62,7 @@ from tracked source and runs a read-only, offline render and ZIP check as
 an unprivileged user. Python and Node bases are digest pinned. Refresh
 backend/runner.lock under Python 3.12 on Linux x86-64 with
 `uv pip compile backend/requirements.txt runner.in --no-header --no-annotate`
-where runner.in contains awslambdaric. Review pins and the frontend lock.
+where runner.in contains awslambdaric and pypdf. Review pins and the frontend lock.
 Keep the same image for recovery because renderer inputs affect digests.
 
 ## Data boundary
@@ -117,7 +117,9 @@ promotion, native rollback and out-of-band gate changes.
    the same worker image with entrypoint python and only temporary runner
    role credentials. Keep editor, mock and local-site
    variables unset. Pin RELEASE_TABLE and READER_PRODUCTION_ARN to the stack
-   outputs, READER_INSTANCE and READER_GROUP to Identity Center identifiers,
+   outputs. Match RESUME_BUCKET and RESUME_VERSION (including an explicit
+   empty string) to the [Resume configuration](resume.md). Pin
+   READER_INSTANCE and READER_GROUP to Identity Center identifiers,
    INACTIVE_CANARY and PREVIEW_CANARY to distinct known protected HTTPS files,
    and LOGIN_ORIGIN and LOGIN_PATH to the independently verified HTTPS sign-in
    origin and exact redirect path. Check valid and invalid sessions manually.
@@ -171,7 +173,7 @@ Run the [reader drills](amplify-reader.md#required-staging-evidence) and
 [editor checks](private-editor.md) with unique disposable markers. Verify
 pending before confirmation, private saves before and after publish, publish,
 unpublish and published deletion. Compare the alias and active deployment
-bytes for /, /index.html, CSS, blog and every post with clean, slash and
+bytes for /, /index.html, /resume.pdf, CSS, blog and every post with clean, slash and
 index.html paths. Require empty 404/410 for withdrawn paths. Verify every
 inactive URL challenges anonymously, including prior generated domains.
 Repeat with warm caches, multiple networks, conditional requests and old

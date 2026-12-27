@@ -73,6 +73,7 @@ class EdgeChecks:
         pages = {
             "/": directory / "index.html",
             "/index.html": directory / "index.html",
+            "/resume.pdf": directory / "resume.pdf",
             "/site.css": directory / "site.css",
         }
         names = {Path("blog") / slug / "index.html" for slug in self.historical_slugs}

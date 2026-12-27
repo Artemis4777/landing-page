@@ -18,6 +18,8 @@ Local development supports Markdown editing and mock author sign-in. The AWS tar
 
 The [public reader rehearsal](docs/amplify-reader.md) targets prebuilt static pages on Amplify Gen 3. When enabled, the [publishing runner](docs/runner.md) reacts to DynamoDB Streams and uses SQS to recheck in-flight builds. Both event mappings default to off. Local publishing remains independent. See the [private editor rehearsal](docs/private-editor.md) for the separate gated app.
 
+The optional [Resume](docs/resume.md) is part of the static release.
+
 The backend CloudFormation templates and initial deployment steps are in [infra/README.md](infra/README.md).
 
 ## Run locally

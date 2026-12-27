@@ -18,6 +18,7 @@ from botocore.config import Config
 from app import static_site as site
 from app.amplify_reader import Building, Reader, TransientRead, observe, require
 from app.reader_edges import EdgeChecks
+from app.resume import read_version
 
 
 class JournalFailure(RuntimeError):
@@ -110,6 +111,11 @@ def run(table, reader, expected=None, *, renew_upload=False, retry_failed=False)
         with TemporaryDirectory() as tmp:
             directory = Path(tmp) / "release-current"
             directory.mkdir()
+            version = os.environ["RESUME_VERSION"]
+            if version:
+                s3 = boto3.client("s3", config=Config(ignore_configured_endpoint_urls=True))
+                pdf = read_version(s3, os.environ["RESUME_BUCKET"], version)
+                (directory / "resume.pdf").write_bytes(pdf)
             site._render(observe(site._snapshot, table, "", None), directory)
 
             def rows(pk):
@@ -224,6 +230,7 @@ def resources():
         not any(
             os.getenv(k)
             for k in (
+                "LOCAL_RESUME_PDF",
                 "LOCAL_AUTHOR_MODE",
                 "LOCAL_STATIC_SITE",
                 "PRIVATE_EDITOR",

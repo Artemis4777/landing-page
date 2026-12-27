@@ -50,6 +50,11 @@ def fingerprint(directory: Path) -> str:
 
 
 def _render(posts: list[dict], directory: Path) -> None:
+    source = os.getenv("LOCAL_RESUME_PDF")
+    if source and os.getenv("LOCAL_STATIC_SITE") == "true" and local_author_mode_enabled():
+        from app.resume import local_resume
+
+        (directory / "resume.pdf").write_bytes(local_resume(source))
     subprocess.run(
         ["node", "--import", "tsx", "scripts/render-public.tsx", str(directory)],
         cwd=BACKEND.parent / "frontend",

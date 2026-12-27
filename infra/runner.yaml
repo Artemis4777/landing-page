@@ -1,6 +1,10 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Description: Dedicated pull runner for one reader and one release table.
 Parameters:
+  ResumeVersion:
+    Type: String
+    Default: ''
+    AllowedPattern: '(?!null$)[a-zA-Z0-9._+=/-]*'
   RunnerImageUri:
     Type: String
     AllowedPattern: '.+@sha256:[a-f0-9]{64}'
@@ -29,8 +33,22 @@ Parameters:
     Type: String
     AllowedPattern: '[a-zA-Z0-9-]+'
 Conditions:
+  HasResume: !Not [!Equals [!Ref ResumeVersion, '']]
   Active: !Equals [!Ref DeliveryEnabled, 'true']
 Resources:
+  PublicSources:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      VersioningConfiguration: {Status: Enabled}
+      OwnershipControls:
+        Rules: [{ObjectOwnership: BucketOwnerEnforced}]
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
   Runner:
     Type: AWS::IAM::Role
     Properties:
@@ -49,6 +67,15 @@ Resources:
           PolicyDocument:
             Version: '2012-10-17'
             Statement:
+              - !If
+                - HasResume
+                - Effect: Allow
+                  Action: s3:GetObjectVersion
+                  Resource: !Sub '${PublicSources.Arn}/public/resume.pdf'
+                  Condition:
+                    StringEquals:
+                      s3:VersionId: !Ref ResumeVersion
+                - !Ref AWS::NoValue
               - Effect: Allow
                 Action: [dynamodb:GetRecords, dynamodb:GetShardIterator, dynamodb:DescribeStream, dynamodb:ListStreams]
                 Resource: !Ref ReleaseStreamArn
@@ -108,6 +135,8 @@ Resources:
       ReservedConcurrentExecutions: 1
       Environment:
         Variables:
+          RESUME_BUCKET: !Ref PublicSources
+          RESUME_VERSION: !Ref ResumeVersion
           CHECK_QUEUE: !Ref Checks
           RELEASE_TABLE: !Ref ReleaseTableName
           READER_PRODUCTION_ARN: !Sub arn:${AWS::Partition}:amplifygen3:${AWS::Region}:${AWS::AccountId}:app/${AppName}/environment/production
@@ -153,5 +182,7 @@ Resources:
       EventSourceArn: !GetAtt Checks.Arn
       BatchSize: 1
 Outputs:
+  ResumeBucket:
+    Value: !Ref PublicSources
   RunnerArn:
     Value: !GetAtt Runner.Arn
