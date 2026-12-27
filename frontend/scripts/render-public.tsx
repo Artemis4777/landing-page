@@ -1,9 +1,9 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { renderToStaticMarkup } from "react-dom/server";
 import postcss from "postcss";
 import tailwind from "@tailwindcss/postcss";
-import Home from "@/app/page";
+import Home from "@/components/home";
 import { metadata } from "@/app/blog/page";
 import { IndexView } from "@/components/index-view";
 import { PostView } from "@/components/post-view";
@@ -36,7 +36,7 @@ async function render() {
     writeFileSync(join(root, path, "index.html"), "<!doctype html>" + html, { flag: "wx" });
   }
 
-  page("", <Home />, "Nosson Berger — Personal Site & Journal");
+  page("", <Home resume={existsSync(join(root, "resume.pdf"))} />, "Nosson Berger — Personal Site & Journal");
   page("blog", <IndexView result={{ kind: "ok", value: posts }} />, metadata.title, metadata.description);
   for (const post of posts) {
     if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(post.slug)) throw Error("Invalid slug");

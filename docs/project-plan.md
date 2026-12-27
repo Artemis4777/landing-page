@@ -49,7 +49,7 @@ Build a personal landing page and blog that makes writing and publishing posts a
 
 ### Rendering and hosting
 
-The public reader uses prebuilt static HTML and CSS. The
+The public reader uses prebuilt static HTML, CSS and an optional [Resume PDF](resume.md) from one pinned private S3 object version. The
 [Amplify Gen 3 rehearsal](amplify-reader.md) covers infrastructure,
 manual promotion and recovery with fakes. The [separate runner](runner.md) pulls durable release intent and journals promotion. A filtered DynamoDB stream wakes a private Lambda with delayed SQS checks for pending deployments and transient read failures. Operator recovery remains available. Live verification remains open. Private editor hosting is separate.
 

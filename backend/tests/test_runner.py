@@ -21,6 +21,7 @@ from test_amplify_reader import ARN, provider
 from test_private_edits import NEW, OLD, PATH, blog, url  # noqa: F401
 
 from app import runner
+from test_resume import blank_pdf
 
 
 def test_hosted_entry_points(blog, monkeypatch, capsys, tmp_path):  # noqa: F811
@@ -113,7 +114,7 @@ def test_hosted_entry_points(blog, monkeypatch, capsys, tmp_path):  # noqa: F811
                 headers={"Location": "https://login.invalid/sign-in?state=fixture"},
             )
         path = parts.path.strip("/")
-        if not path.endswith((".css", ".html")):
+        if not path.endswith((".css", ".html", ".pdf")):
             path = (path + "/" if path else "") + "index.html"
         try:
             return SimpleNamespace(
@@ -124,6 +125,19 @@ def test_hosted_entry_points(blog, monkeypatch, capsys, tmp_path):  # noqa: F811
 
     monkeypatch.setattr(urllib3.PoolManager, "request", request)
 
+    s3 = boto3.client("s3")
+    bucket = "private-sources"
+    s3.create_bucket(Bucket=bucket)
+    s3.put_bucket_versioning(Bucket=bucket, VersioningConfiguration={"Status": "Enabled"})
+
+    def supply(data):
+        return s3.put_object(Bucket=bucket, Key="public/resume.pdf", Body=data,
+                             ContentType="application/pdf")["VersionId"]
+
+    monkeypatch.setenv("RESUME_BUCKET", bucket)
+    monkeypatch.setenv("RESUME_VERSION", supply(blank_pdf()))
+    newer = supply(blank_pdf(200))
+    s3.put_object(Bucket=bucket, Key="public/other.pdf", Body=b"Secret")
     queue = Mock()
     monkeypatch.setenv("CHECK_QUEUE", "fake")
 
@@ -143,7 +157,7 @@ def test_hosted_entry_points(blog, monkeypatch, capsys, tmp_path):  # noqa: F811
             patch.setattr(
                 boto3,
                 "client",
-                lambda name, **kwargs: client if name == "amplifygen3" else queue,
+                lambda name, **kwargs: {"amplifygen3": client, "s3": s3, "sqs": queue}[name],
             )
             if automatic:
                 return runner.handler({"Records": [record]}, None)
@@ -253,6 +267,11 @@ def test_hosted_entry_points(blog, monkeypatch, capsys, tmp_path):  # noqa: F811
                 server.shutdown()
                 thread.join()
 
+    resume = "https://reader.invalid/resume.pdf"
+    assert read(resume).data == blank_pdf()
+    assert b'href="/resume.pdf"' in archives["1"].read("index.html")
+    assert "other.pdf" not in str(archives["1"].namelist())
+    monkeypatch.setenv("RESUME_VERSION", newer)
     hidden = api.post(url(private, "/unpublish")).json()
     assert matches(pattern, actual_event())
     second = status()["release_id"]
@@ -281,8 +300,16 @@ def test_hosted_entry_points(blog, monkeypatch, capsys, tmp_path):  # noqa: F811
     assert client.update_alias_routing.call_count == 2
     assert read("https://0000000001.invalid/blog/first").status == 302
     assert all(read(direct + s).status == 404 for s in ("", "/", "/index.html"))
+    assert read(resume).data == blank_pdf(200)
+    monkeypatch.setenv("RESUME_VERSION", "missing")
     live = api.post(url(hidden, "/publish")).json()
-    assert execute(automatic=True) == "confirmed"
+    execute(fail=True)
+    assert read(resume).data == blank_pdf(200)
+    assert client.update_alias_routing.call_count == 2
+    monkeypatch.setenv("RESUME_VERSION", "")
+    assert execute(automatic=True) == "idle"  # Failed releases require manual recovery.
+    execute()
+    assert read(resume).status == 404
     assert b"Secret" in read().data
     assert api.delete(url(live)).status_code == 204
     assert matches(pattern, actual_event())

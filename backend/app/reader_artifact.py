@@ -7,6 +7,8 @@ import re
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
+from app.resume import validate
+
 
 def artifact(directory: Path) -> tuple[bytes, str]:
     buffer = io.BytesIO()
@@ -18,7 +20,9 @@ def artifact(directory: Path) -> tuple[bytes, str]:
             if path.is_dir():
                 continue
             name = path.relative_to(directory).as_posix()
-            if name not in required and not re.fullmatch(
+            if name == "resume.pdf":
+                validate(path.read_bytes())
+            elif name not in required and not re.fullmatch(
                 r"blog/[a-z0-9]+(?:-[a-z0-9]+)*/index\.html", name
             ):
                 raise ValueError("Unexpected release file")
