@@ -1,36 +1,58 @@
 import Link from "next/link";
 
+function PublishingSketch() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 260 84" fill="none" stroke="currentColor"
+      strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+      <g transform="rotate(-5 40 26)">
+        <path fill="#fffdf5" d="M25 5h23l10 10v35H25z" />
+        <path d="M48 5v11h10M32 24h18m-18 7h17m-17 7h11" />
+      </g>
+      <path strokeDasharray="4 6" d="M79 30q47-23 96-2" />
+      <path d="m169 20 8 9-12 3" />
+      <g transform="rotate(3 218 28)">
+        <rect x="190" y="8" width="56" height="40" rx="3" fill="#fffdf5" />
+        <path d="M190 18h56m-50-5h1m4 0h1m4 0h1m-7 13h18m-18 7h36m-36 6h29" />
+      </g>
+      <g fill="currentColor" stroke="none" textAnchor="middle" fontSize="13">
+        <text x="41" y="74">Local draft</text>
+        <text x="218" y="74">Live page</text>
+      </g>
+    </svg>
+  );
+}
+
 export default function Home() {
   return (
-    <div className="min-h-screen bg-[#fbfaf7] text-zinc-900">
-      <header className="mx-auto flex w-full max-w-5xl items-center justify-between px-6 py-7 sm:px-10">
-        <span className="font-serif text-lg font-semibold tracking-tight">Nosson Berger</span>
-        <Link className="text-sm text-zinc-600 transition hover:text-zinc-950" href="/blog">
-          Writing
-        </Link>
-      </header>
+    <div className="workbench">
+      <nav aria-label="Main">
+        <Link href="/blog">Blog</Link>
+        <details>
+          <summary>Resume</summary>
+          <p>I haven’t added my resume yet.</p>
+        </details>
+      </nav>
 
-      <main className="mx-auto flex min-h-[75vh] w-full max-w-5xl flex-col justify-center px-6 pb-24 sm:px-10">
-        <p className="text-xs font-medium uppercase tracking-[0.22em] text-emerald-800">
-          Personal site &amp; journal
-        </p>
-        <h1 className="mt-6 max-w-3xl font-serif text-5xl leading-tight tracking-tight sm:text-7xl">
-          A place to think out loud.
-        </h1>
-        <p className="mt-7 max-w-xl text-lg leading-8 text-zinc-600">
-          Notes, reflections, and things I&apos;m learning along the way.
-        </p>
-        <div className="mt-10">
-          <Link
-            className="inline-flex items-center border-b border-emerald-800 pb-1 text-sm font-medium text-emerald-900 transition hover:border-emerald-600 hover:text-emerald-700"
-            href="/blog"
-          >
-            Read the journal <span aria-hidden="true" className="ml-2">→</span>
-          </Link>
+      <main>
+        <div>
+          <h1>I’m Nosson Berger, a <em>software developer.</em></h1>
+          <p>This is a place for things I make and questions worth thinking through.</p>
         </div>
+        <section>
+          <h2>What I’m making</h2>
+          <h3>This text-only site</h3>
+          <PublishingSketch />
+          <p>I want to write in a plain text file, save it as often as I like, and publish only when I’m ready.</p>
+        </section>
       </main>
-      <footer className="mx-auto w-full max-w-5xl px-6 pb-8 text-sm text-zinc-500 sm:px-10">
-        © {new Date().getFullYear()} Nosson Berger
+
+      <footer>
+        <a id="careers-link" href="#careers">Careers: Apply to be my employer</a>
+        <div id="careers" tabIndex={-1}>
+          <p>If you’re hiring, I’d like to hear what your team builds and what I’d work on.
+            There’s no public contact method here yet.</p>
+          <a href="#careers-link">Close</a>
+        </div>
       </footer>
     </div>
   );
